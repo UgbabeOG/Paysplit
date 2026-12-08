@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+.paysplit-pgdata/
+pgdata/
+postgres-data/
