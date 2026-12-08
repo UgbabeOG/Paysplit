@@ -1,0 +1,61 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestLoadRequiresDatabaseURL(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("DATABASE_URL", "")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL is required") {
+		t.Fatalf("Load() error = %v, want DATABASE_URL requirement", err)
+	}
+}
+
+func TestLoadProductionRejectsLivePaystackKey(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("DATABASE_URL", "postgres://example:example@localhost:5432/paysplit")
+	t.Setenv("CORS_ORIGIN", "https://app.example.test")
+	t.Setenv("CLERK_ISSUER", "https://accounts.example.test")
+	t.Setenv("CLERK_JWKS_URL", "https://accounts.example.test/.well-known/jwks.json")
+	t.Setenv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example")
+	t.Setenv("DOJAH_APP_ID", "sandbox-app")
+	t.Setenv("DOJAH_SECRET_KEY", "sandbox-secret")
+	t.Setenv("DOJAH_WEBHOOK_SECRET", "sandbox-webhook-secret")
+	t.Setenv("PAYSTACK_SECRET_KEY", "sk_live_never-allowed-here")
+	t.Setenv("KYC_ENCRYPTION_KEY", strings.Repeat("ab", 32))
+	t.Setenv("KYC_HMAC_KEY", strings.Repeat("cd", 32))
+	t.Setenv("RESEND_API_KEY", "resend")
+	t.Setenv("ADMIN_PASSCODE", strings.Repeat("x", 32))
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "locked to Paystack test mode") {
+		t.Fatalf("Load() error = %v, want live Paystack key rejected", err)
+	}
+}
+
+func TestLoadRejectsNonOriginCORSValue(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("DATABASE_URL", "postgres://example:example@localhost:5432/paysplit")
+	t.Setenv("CORS_ORIGIN", "https://example.com/untrusted-path")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "CORS_ORIGIN") {
+		t.Fatalf("Load() error = %v, want invalid origin rejected", err)
+	}
+}
+
+func TestLoadRejectsPartialClerkConfiguration(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("DATABASE_URL", "postgres://example:example@localhost:5432/paysplit")
+	t.Setenv("CLERK_ISSUER", "https://issuer.example.test")
+	t.Setenv("CLERK_JWKS_URL", "")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "must be configured together") {
+		t.Fatalf("Load() error = %v, want partial Clerk configuration rejected", err)
+	}
+}

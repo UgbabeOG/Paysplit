@@ -1,14 +1,16 @@
 # PaySplit Database Design
 
-Schema migrations live in `migrations/001_initial_schema.sql`, `migrations/002_wallets_countries_admin.sql`, and `migrations/003_prd_completion.sql`. All identifiers are PostgreSQL `UUID`s generated via `gen_random_uuid()`, and all monetary columns use `BIGINT` integer kobo with `CHECK` constraints enforcing non-negative values.
+> This documents the existing/legacy schema during migration. The Go service embeds these migrations but does not yet implement the product queries or financial workflows. Migration and upgrade behavior still require PostgreSQL integration testing.
+
+Schema migrations live in `migrations/*.up.sql`. All identifiers are PostgreSQL `UUID`s generated via `gen_random_uuid()`, and monetary columns use `BIGINT` integer kobo with `CHECK` constraints enforcing non-negative values.
 
 ## Core Tables
 
 1. **`users`**: Internal user profile mapped uniquely to `auth_provider_id` (`clerk` or `local`) and `email`, storing `country` (ISO-2), `email_verified`, `email_verification_code_hash`, `token_version` (session revocation), and password reset token fields.
-2. **`admin_accounts`**: Isolated compliance operator credentials (`email`, `password_hash`, `display_name`, `token_version`, password reset token fields) for admin portal authentication when `ADMIN_PASSCODE` env var is unset.
+2. **`admin_accounts`**: Isolated compliance operator credentials (`email`, `password_hash`, `display_name`, `token_version`, password reset token fields) for the legacy admin portal. Go admin authentication is not yet implemented.
 3. **`salary_profiles`**: Informational employer name, `expected_salary_kobo`, `pay_day_of_month` (1–31), `auto_split_enabled`, and `next_expected_date`.
 4. **`collection_accounts`**: Dedicated Paystack virtual NUBAN per user with `UNIQUE(provider, account_number)`.
-5. **`kyc_records`**: Supports Nigeria (`kyc_region = 'NG'`, `ng_id_type` `'bvn' | 'nin' | 'both'`) and International (`kyc_region = 'INTL'`) KYC state machines across all 7 states (`unverified`, `in_progress`, `pending`, `requires_review`, `verified`, `rejected`, `reverification_required`), `provider_code`, masked display values (`nin_masked`, `bvn_masked`, `document_type`, `document_masked`), AES-256-GCM encrypted blobs, SHA-256 lookup hashes, and `liveness_status`.
+5. **`kyc_records`**: Supports Nigeria (`kyc_region = 'NG'`, `ng_id_type` `'bvn' | 'nin' | 'both'`) and International (`kyc_region = 'INTL'`) KYC state machines across 7 states, `provider_code`, masked display values, encrypted blobs, and `liveness_status`. The legacy application was changed to keyed HMAC fingerprints; corresponding schema/data migration and Go support are not complete.
 6. **`beneficiaries` & `transfer_recipients`**: User-owned payout destinations (`UNIQUE(user_id, account_number, bank_code)`) with `category`, `is_verified`, and cached Paystack `recipient_code`s.
 7. **`savings_wallets`**: Multi-wallet internal vaults per user (`name`, `category`, optional `target_kobo >= 0`, `balance_kobo >= 0`, `status`), reconciled against the `savings` financial account in the ledger (`SUM(savings_wallets.balance_kobo) = ledgerBalances.savings`).
 8. **`allocation_rules`**: Priority-ordered (1–10) fixed (`fixed_amount_kobo > 0`) or percentage (`percentage_bps` 1–10000) rules targeting either a beneficiary or an internal wallet. Enforced via `CHECK` constraints plus partial unique indexes (`uniq_allocation_rules_beneficiary` and `uniq_allocation_rules_wallet`) limiting each destination to at most one rule.

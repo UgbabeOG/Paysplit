@@ -51,7 +51,7 @@ export interface VerifiedIncomingPayment {
   senderName: string;
   senderBank: string;
   receiverAccountNumber: string;
-  paidAt: string;
+  paidAt?: string;
 }
 
 export interface TransferRecipientInput {
@@ -76,7 +76,7 @@ export interface InitiateTransferInput {
 export interface TransferStatusResult {
   reference: string;
   transferCode: string;
-  status: 'pending' | 'processing' | 'successful' | 'failed' | 'reversed';
+  status: 'pending' | 'processing' | 'unknown' | 'reconciliation_required' | 'successful' | 'failed' | 'reversed';
   failureReason?: string;
 }
 

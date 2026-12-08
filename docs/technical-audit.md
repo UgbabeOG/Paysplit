@@ -1,0 +1,45 @@
+# Technical Audit
+
+## Scope and evidence
+
+Audit of the checked-out `main` branch and repository state during the Go migration. The configured branch list contained local/remote `main`; the checkout already had substantial uncommitted work, including staged removals of PostgreSQL runtime data. Existing changes were preserved. The Figma link was inaccessible (HTTP 403). The complete Git history was not rewritten or scrubbed.
+
+## Existing implementation
+
+- React 19, TypeScript, Vite, Tailwind, React Router and TanStack Query frontend.
+- Feature-rich Express 4 API in `src/server/` with PostgreSQL migrations, provider adapters, financial services, and a PGlite test path.
+- PostgreSQL schema stores money as `BIGINT` kobo and has ledger, webhook, and job tables.
+- Existing UI/API contracts cover onboarding, KYC, salary setup, beneficiaries, wallets, rules, cycles, transactions, statements, notifications, and admin.
+- Existing production/container configuration was tied to Express and inconsistent with the Bun lockfile.
+
+## Findings and disposition
+
+| Finding | Evidence / action | Current status |
+|---|---|---|
+| PostgreSQL runtime data was tracked under `.paysplit-pgdata/` (~887 files, ~35 MB) | Runtime database files are ignored and removal from the Git index is staged. Historical blobs still exist in Git history. | Partial until cleanup commit and repository-side history review |
+| Fake BVN selfie verification | Removed the length-only success path; the legacy TypeScript adapter now calls the documented Dojah BVN selfie route and requires explicit match/confidence evidence. | Fixed in legacy adapter; not yet migrated to Go |
+| Dojah fail-open parsing | Mandatory response fields now require explicit valid values; malformed status responses return provider errors. | Improved in legacy adapter; Go KYC is not implemented |
+| Admin bootstrap without passcode / race | Public production bootstrap is disabled; development bootstrap requires opt-in and uses a database lock. | Improved in legacy API; Go admin/auth is not implemented |
+| KYC-incomplete incoming salary was discarded | Legacy webhook now records verified inbound salary and leaves it held pending KYC. | Improved in legacy API; Go webhook is not implemented |
+| Transfer timeout was treated as failure | Legacy transfer service retains the reference and tracks uncertain state instead of blindly retrying. | Improved but needs broader state-machine/integration tests |
+| Background jobs could be claimed concurrently or stranded | Legacy worker now atomically claims jobs, uses leases, and retries with a bound. | Improved but needs PostgreSQL crash-recovery tests |
+| Paystack transfers draw from provider `balance` | That does not prove user-level segregation. Paystack official docs were inaccessible (403); do not infer per-user custody or production settlement behavior. | Blocking financial/provider risk; live disbursement must remain disabled |
+| Go API feature parity | Go now verifies Clerk JWTs and exposes profile/salary profile endpoints, ownership-scoped rule listing, and allocation previews in addition to health/readiness. | Not complete; Express remains the feature API |
+| Deployment and production operation | No provider credentials or deployment account access was available; no live deployment was performed. | Blocked |
+
+## Secret / PII review
+
+The tracked PostgreSQL directory contained database runtime artifacts, including WAL and control files (about 26 MB currently present locally). A regex scan of historical database-file blobs found no email-like values, Nigerian phone-like values, 11-digit identifiers, or common high-confidence provider/cloud key formats. This is not a semantic database inspection and cannot rule out other PII or secrets inside PostgreSQL pages. No PostgreSQL client or running database was available to safely inspect the existing cluster. The index removals are committed separately; historical blobs remain. Have the repository owner review the history with secret scanning and rotate any credentials found; do not rewrite shared history without authorization.
+
+No live provider credentials were supplied. `.env.example` contains placeholders only.
+
+## Branch, tests, and deployment
+
+Only local/remote `main` was present during branch inspection. Do not treat this as proof that no remote branches exist outside the configured remotes. Tests, builds, and deployment status are tracked in [progress.md](./progress.md).
+
+## Priority risks
+
+1. Finish Go auth, ownership, business APIs, financial workflows, and frontend migration before replacing Express.
+2. Resolve and independently validate the provider funding/settlement model before enabling payouts.
+3. Run PostgreSQL integration tests, including uncertainty, duplicate delivery, reversal, and recovery cases.
+4. Remove tracked database blobs from the repository and have an owner review history for sensitive data.

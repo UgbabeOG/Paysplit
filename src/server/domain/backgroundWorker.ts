@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { type Database } from '../db/client.ts';
 import { type PaymentProvider } from '../providers/types.ts';
 import { type NotificationService } from '../providers/resend.ts';
@@ -9,6 +10,7 @@ export class BackgroundWorker {
   private timer: NodeJS.Timeout | null = null;
   private activeTick: Promise<void> | null = null;
   private stopped = false;
+  private readonly workerId = crypto.randomUUID();
 
   constructor(
     private readonly db: Database,
@@ -73,32 +75,38 @@ export class BackgroundWorker {
 
   private async processPendingSplitJobs(): Promise<number> {
     let processed = 0;
+    await this.db.query(
+      `UPDATE processing_jobs
+       SET status = 'failed', last_error = 'Maximum attempts exceeded after worker lease expiry',
+           locked_at = NULL, locked_by = '', updated_at = NOW()
+       WHERE status IN ('pending', 'running') AND attempts >= max_attempts`,
+    );
     for (let i = 0; i < 10; i++) {
       if (this.stopped) break;
-      const candidateRes = await this.db.query<{
-        id: string;
-        payload: { salaryCycleId?: string; userId?: string };
-      }>(
-        `SELECT id, payload
-         FROM processing_jobs
-         WHERE job_type = 'split_salary_cycle'
-           AND status = 'pending'
-           AND next_run_at <= NOW()
-           AND attempts < 5
-         ORDER BY next_run_at ASC
-         LIMIT 1`,
-      );
-      if (candidateRes.rows.length === 0) break;
-
       const claimed = await this.db.query<{
         id: string;
         payload: { salaryCycleId?: string; userId?: string };
       }>(
-        `UPDATE processing_jobs
-         SET status = 'running', attempts = attempts + 1, updated_at = NOW()
-         WHERE id = $1 AND status = 'pending'
-         RETURNING id, payload`,
-        [candidateRes.rows[0].id],
+        `WITH candidate AS (
+           SELECT id
+           FROM processing_jobs
+           WHERE job_type = 'split_salary_cycle'
+             AND attempts < max_attempts
+             AND (
+               (status = 'pending' AND next_run_at <= NOW())
+               OR (status = 'running' AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '2 minutes'))
+             )
+           ORDER BY next_run_at ASC
+           FOR UPDATE SKIP LOCKED
+           LIMIT 1
+         )
+         UPDATE processing_jobs AS job
+         SET status = 'running', attempts = attempts + 1, locked_at = NOW(),
+             locked_by = $1, updated_at = NOW()
+         FROM candidate
+         WHERE job.id = candidate.id
+         RETURNING job.id, job.payload`,
+        [this.workerId],
       );
       if (claimed.rows.length === 0) continue;
 
@@ -107,7 +115,10 @@ export class BackgroundWorker {
       const userId = job.payload?.userId;
       if (!cycleId || !userId) {
         await this.db.query(
-          `UPDATE processing_jobs SET status = 'failed', last_error = 'Invalid job payload', updated_at = NOW() WHERE id = $1`,
+          `UPDATE processing_jobs
+           SET status = 'failed', last_error = 'Invalid job payload',
+               locked_at = NULL, locked_by = '', updated_at = NOW()
+           WHERE id = $1`,
           [job.id],
         );
         continue;
@@ -120,15 +131,20 @@ export class BackgroundWorker {
         const msg = err instanceof Error ? err.message : 'Retry failed';
         if (err instanceof KycNotVerifiedError) {
           await this.db.query(
-            `UPDATE processing_jobs SET status = 'failed', last_error = $1, updated_at = NOW() WHERE id = $2`,
+            `UPDATE processing_jobs
+             SET status = 'pending', attempts = GREATEST(attempts - 1, 0), last_error = $1,
+                 next_run_at = NOW() + INTERVAL '1 day', locked_at = NULL, locked_by = '',
+                 updated_at = NOW()
+             WHERE id = $2`,
             [msg, job.id],
           );
         } else {
           await this.db.query(
             `UPDATE processing_jobs
-             SET status = 'pending',
+             SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
                  last_error = $1,
-                 next_run_at = NOW() + INTERVAL '60 seconds',
+                 next_run_at = NOW() + make_interval(secs => LEAST(3600, 15 * (2 ^ GREATEST(attempts - 1, 0)))),
+                 locked_at = NULL, locked_by = '',
                  updated_at = NOW()
              WHERE id = $2`,
             [msg, job.id],
@@ -156,7 +172,7 @@ export class BackgroundWorker {
       `SELECT id, allocation_id, user_id, salary_cycle_id, amount_kobo, destination_label, provider_reference
        FROM payment_transactions
        WHERE tx_type = 'beneficiary_transfer'
-         AND status IN ('pending', 'processing')
+         AND status IN ('pending', 'processing', 'unknown', 'reconciliation_required')
          AND provider_reference IS NOT NULL
          AND provider_reference <> ''
        ORDER BY updated_at ASC

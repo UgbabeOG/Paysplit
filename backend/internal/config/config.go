@@ -1,0 +1,145 @@
+package config
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+)
+
+type Config struct {
+	AppEnv              string
+	Port                string
+	DatabaseURL         string
+	CORSOrigin          string
+	ClerkIssuer         string
+	ClerkJWKSURL        string
+	ClerkAudience       string
+	ClerkPublishableKey string
+	DojahAppID          string
+	DojahSecretKey      string
+	DojahWebhookSecret  string
+	PaystackKey         string
+	KYCEncryptionKey    string
+	KYCHMACKey          string
+	ResendAPIKey        string
+	AdminPasscode       string
+}
+
+func Load() (Config, error) {
+	cfg := Config{
+		AppEnv:              value("APP_ENV", "development"),
+		Port:                value("PORT", "8080"),
+		DatabaseURL:         strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		CORSOrigin:          value("CORS_ORIGIN", "http://localhost:3000"),
+		ClerkIssuer:         strings.TrimSpace(os.Getenv("CLERK_ISSUER")),
+		ClerkJWKSURL:        strings.TrimSpace(os.Getenv("CLERK_JWKS_URL")),
+		ClerkAudience:       strings.TrimSpace(os.Getenv("CLERK_AUDIENCE")),
+		ClerkPublishableKey: strings.TrimSpace(os.Getenv("VITE_CLERK_PUBLISHABLE_KEY")),
+		DojahAppID:          strings.TrimSpace(os.Getenv("DOJAH_APP_ID")),
+		DojahSecretKey:      strings.TrimSpace(os.Getenv("DOJAH_SECRET_KEY")),
+		DojahWebhookSecret:  strings.TrimSpace(os.Getenv("DOJAH_WEBHOOK_SECRET")),
+		PaystackKey:         strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY")),
+		KYCEncryptionKey:    strings.TrimSpace(os.Getenv("KYC_ENCRYPTION_KEY")),
+		KYCHMACKey:          strings.TrimSpace(os.Getenv("KYC_HMAC_KEY")),
+		ResendAPIKey:        strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+		AdminPasscode:       strings.TrimSpace(os.Getenv("ADMIN_PASSCODE")),
+	}
+	if cfg.DatabaseURL == "" {
+		return Config{}, fmt.Errorf("DATABASE_URL is required; the Go API does not fall back to an in-memory or local database")
+	}
+	if cfg.AppEnv != "development" && cfg.AppEnv != "test" && cfg.AppEnv != "production" {
+		return Config{}, fmt.Errorf("APP_ENV must be development, test, or production")
+	}
+	if (cfg.ClerkIssuer == "") != (cfg.ClerkJWKSURL == "") {
+		return Config{}, fmt.Errorf("CLERK_ISSUER and CLERK_JWKS_URL must be configured together")
+	}
+	if cfg.ClerkAudience != "" && cfg.ClerkIssuer == "" {
+		return Config{}, fmt.Errorf("CLERK_AUDIENCE requires Clerk issuer and JWKS configuration")
+	}
+	origin, err := url.ParseRequestURI(cfg.CORSOrigin)
+	if err != nil {
+		return Config{}, fmt.Errorf("CORS_ORIGIN must be an absolute origin: %w", err)
+	}
+	if (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host == "" ||
+		origin.User != nil || (origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" {
+		return Config{}, fmt.Errorf("CORS_ORIGIN must contain only an HTTP(S) scheme and host")
+	}
+	port, err := strconv.Atoi(cfg.Port)
+	if err != nil || port < 1 || port > 65535 {
+		return Config{}, fmt.Errorf("PORT must be a valid TCP port")
+	}
+	if cfg.AppEnv == "production" {
+		if os.Getenv("CORS_ORIGIN") == "" {
+			return Config{}, fmt.Errorf("CORS_ORIGIN must be explicitly configured in production")
+		}
+		if origin.Scheme != "https" {
+			return Config{}, fmt.Errorf("CORS_ORIGIN must use HTTPS in production")
+		}
+		required := map[string]string{
+			"CLERK_ISSUER":               cfg.ClerkIssuer,
+			"CLERK_JWKS_URL":             cfg.ClerkJWKSURL,
+			"VITE_CLERK_PUBLISHABLE_KEY": cfg.ClerkPublishableKey,
+			"DOJAH_APP_ID":               cfg.DojahAppID,
+			"DOJAH_SECRET_KEY":           cfg.DojahSecretKey,
+			"DOJAH_WEBHOOK_SECRET":       cfg.DojahWebhookSecret,
+			"PAYSTACK_SECRET_KEY":        cfg.PaystackKey,
+			"KYC_ENCRYPTION_KEY":         cfg.KYCEncryptionKey,
+			"KYC_HMAC_KEY":               cfg.KYCHMACKey,
+			"RESEND_API_KEY":             cfg.ResendAPIKey,
+			"ADMIN_PASSCODE":             cfg.AdminPasscode,
+		}
+		var missing []string
+		for name, current := range required {
+			if current == "" {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			return Config{}, fmt.Errorf("production configuration is incomplete; missing: %s", strings.Join(missing, ", "))
+		}
+		if !strings.HasPrefix(cfg.PaystackKey, "sk_test_") {
+			return Config{}, fmt.Errorf("production is locked to Paystack test mode; PAYSTACK_SECRET_KEY must begin with sk_test_")
+		}
+		if len(cfg.AdminPasscode) < 32 {
+			return Config{}, fmt.Errorf("ADMIN_PASSCODE must contain at least 32 characters in production")
+		}
+		if !isHTTPSURL(cfg.ClerkIssuer) || !isHTTPSURL(cfg.ClerkJWKSURL) {
+			return Config{}, fmt.Errorf("CLERK_ISSUER and CLERK_JWKS_URL must be HTTPS URLs in production")
+		}
+		if key, ok := decodeKey(cfg.KYCEncryptionKey); !ok || len(key) != 32 {
+			return Config{}, fmt.Errorf("KYC_ENCRYPTION_KEY must be 32 bytes encoded as hex or base64")
+		}
+		if key, ok := decodeKey(cfg.KYCHMACKey); !ok || len(key) < 32 {
+			return Config{}, fmt.Errorf("KYC_HMAC_KEY must be at least 32 bytes encoded as hex or base64")
+		}
+	}
+	return cfg, nil
+}
+
+func isHTTPSURL(raw string) bool {
+	parsed, err := url.ParseRequestURI(raw)
+	return err == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil
+}
+
+func decodeKey(raw string) ([]byte, bool) {
+	if decoded, err := hex.DecodeString(raw); err == nil {
+		return decoded, true
+	}
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	if err == nil {
+		return decoded, true
+	}
+	decoded, err = base64.RawStdEncoding.DecodeString(raw)
+	return decoded, err == nil
+}
+
+func value(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}

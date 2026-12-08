@@ -143,6 +143,9 @@ export async function createDatabase(options?: {
   pgliteDir?: string;
 }): Promise<Database> {
   const databaseUrl = options?.databaseUrl ?? process.env.DATABASE_URL;
+  if ((!databaseUrl || databaseUrl.trim().length === 0) && process.env.NODE_ENV === 'production') {
+    throw new Error('DATABASE_URL is required in production; local PGlite is development-only.');
+  }
   const db: Database = databaseUrl && databaseUrl.trim().length > 0
     ? new PgDatabase(databaseUrl.trim())
     : new PGliteDatabase(options?.pgliteDir ?? path.resolve(process.cwd(), '.paysplit-pgdata'));
@@ -158,11 +161,11 @@ export async function runMigrations(db: Database): Promise<void> {
   }
   const files = fs
     .readdirSync(migrationsDir)
-    .filter((f) => f.endsWith('.sql'))
+    .filter((f) => f.endsWith('.up.sql'))
     .sort();
 
   for (const file of files) {
-    const version = file.replace(/\.sql$/, '');
+    const version = file.replace(/\.up\.sql$/, '');
     let alreadyApplied = false;
     try {
       const existing = await db.query<{ version: string }>(

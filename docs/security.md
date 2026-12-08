@@ -1,21 +1,28 @@
-# PaySplit Security Design
+# Security
 
-1. **Authentication & Session Boundaries**:
-   - Supports Clerk JWT verification (`@clerk/backend` `verifyToken`) on every protected `/api/v1/*` route.
-   - Local fallback mode uses per-user random 16-byte salts with `crypto.scrypt` password hashing, `crypto.timingSafeEqual` verification, and HMAC-SHA256 Bearer tokens held exclusively in React JS memory (never `localStorage` or `sessionStorage`).
-2. **Authorization & Tenant Isolation**:
-   - User IDs are derived solely from the verified token claims (`req.authUser.id`), never from request bodies or query parameters.
-   - Every SQL query on user-owned tables includes `WHERE ... AND user_id = $uid`.
-3. **Nigerian KYC Enforcement & Data Protection**:
-   - Disbursements (`processSalaryCycle`) verify `kyc_records.status === 'verified'` on the server inside the orchestration layer and reject unverified requests with HTTP `403 KYC_NOT_VERIFIED` plus an `audit_logs` entry.
-   - Raw NIN and BVN numbers are encrypted at rest with AES-256-GCM (`KYC_ENCRYPTION_KEY`), hashed with SHA-256, masked (`*******6789`) in responses, and automatically stripped by `logger.ts` so they never appear in logs.
-4. **Webhook & Payment Integrity**:
-   - Paystack webhooks require valid HMAC-SHA512 signatures computed over the raw request buffer (`x-paystack-signature` / `paystack-signature`).
-   - Dojah webhooks require valid HMAC-SHA256 signatures (`x-dojah-signature`).
-   - `charge.success` events are cross-verified with Paystack's `GET /transaction/verify/:reference` before crediting the ledger.
-   - All provider keys (`PAYSTACK_SECRET_KEY`, `DOJAH_SECRET_KEY`, `CLERK_SECRET_KEY`, `RESEND_API_KEY`) remain strictly server-side.
-5. **Transport, CORS, Rate Limiting & SQL Safety**:
-   - All PostgreSQL queries use parameterized `$1, $2, ...` bindings.
-   - CORS allows only configured `CORS_ORIGIN` / `APP_URL` / localhost origins—no wildcard `*` on authenticated routes.
-   - Sliding-window rate limiting protects auth, KYC, collection-account creation, and disbursement endpoints.
-   - Centralized error handling suppresses stack traces and internal provider payloads from API responses.
+## Implemented foundation
+
+- Go startup requires an explicit `DATABASE_URL`; it has no in-memory or local-database production fallback.
+- Clerk JWT validation in Go pins RS256, verifies the signature against cached JWKS keys, and checks issuer, configured audience, expiration, and not-before. User-specific handlers derive the internal user ID from the verified subject mapping.
+- CORS accepts the configured origin only; HTTP responses include `nosniff`, frame denial, referrer, and no-store headers.
+- Go HTTP logs contain method, path, status, and duration, not request bodies, tokens, or provider payloads.
+- Production configuration requires provider/auth/encryption/admin settings, insists on a strong admin passcode, and locks Paystack to test-mode keys while transfer safety is unresolved.
+- Legacy TypeScript provider handling was tightened: malformed Dojah responses fail closed; raw KYC data must not be logged; HMAC lookup fingerprints use a keyed secret; public production admin bootstrap is disabled.
+
+## Not yet implemented in Go
+
+- Clerk user provisioning and initial internal user mapping. The API does not fabricate a user if a verified Clerk subject is unknown.
+- Admin roles and authorization, and audit enforcement.
+- Endpoint-specific rate limits or shared rate-limit storage.
+- KYC data encryption, HMAC fingerprints, masking, and KYC state machine.
+- Signed webhook verification, persistent event ingestion, ledger, transfer idempotency, job workers, and reconciliation.
+- OpenAPI contracts and remaining product APIs.
+
+Only the implemented Go profile, salary profile, and allocation-read/preview routes are protected today. Do not claim full authentication parity, user isolation across all existing features, or financial authorization is complete until the remaining routes are migrated and tested. Keep all secrets server-side; `.env.example` contains placeholders only.
+
+## Operational requirements
+
+- Configure production secret stores; do not use committed `.env` files.
+- Rotate credentials if repository history or the tracked database artifacts are found to contain them. The initial local scan was not sufficient to rule this out.
+- Remove tracked database artifacts from the Git index and assess historical exposure. Do not rewrite shared history without authorization.
+- Use TLS, restrictive database roles/network rules, backups, audit retention, monitoring, and an incident/rotation process before deployment.

@@ -608,7 +608,7 @@ export class SalarySplitService {
 
       // If a transfer leg is already 'processing' with a provider reference and a manual/retry refresh was requested,
       // safely query verifyTransfer first instead of skipping for 30s or issuing a duplicate transfer.
-      if (tx.status === 'processing' && tx.provider_reference) {
+      if (['processing', 'unknown', 'reconciliation_required'].includes(tx.status) && tx.provider_reference) {
         try {
           const verified = await this.paymentProvider.verifyTransfer(tx.provider_reference);
           if (verified.status === 'successful') {
@@ -624,10 +624,10 @@ export class SalarySplitService {
             );
             continue;
           }
-          if (verified.status === 'pending' || verified.status === 'processing') {
+          if (verified.status !== 'failed') {
             continue;
           }
-          // Verified as failed on provider: transition to failed so retry claim below can safely re-initiate
+          // A new attempt is safe only after the provider explicitly confirms failure.
           await this.markBeneficiaryTransferFailed(
             tx.id,
             tx.allocation_id,
@@ -667,10 +667,11 @@ export class SalarySplitService {
 
       const previousStatus = tx.status;
       const existingRef = claimRes.rows[0].provider_reference;
+      let transferAttempted = false;
 
       try {
         // If a provider_reference already existed from a previous pending/timeout attempt, verify first before retrying
-        if (existingRef && (previousStatus === 'processing' || previousStatus === 'pending')) {
+        if (existingRef && ['processing', 'pending', 'unknown', 'reconciliation_required'].includes(previousStatus)) {
           const verified = await this.paymentProvider.verifyTransfer(existingRef);
           if (verified.status === 'successful') {
             await this.settleBeneficiaryTransferSuccess(
@@ -685,14 +686,20 @@ export class SalarySplitService {
             );
             continue;
           }
-          if (verified.status === 'pending' || verified.status === 'processing') {
+          if (verified.status !== 'failed') {
             continue;
           }
+          await this.markBeneficiaryTransferFailed(
+            tx.id,
+            tx.allocation_id,
+            verified.failureReason || 'Transfer failed during status verification',
+          );
+          tx.status = 'failed';
         }
 
         const recipientCode = await this.ensureTransferRecipient(userId, tx.beneficiary_id!);
         const transferReference =
-          existingRef && previousStatus !== 'failed'
+          existingRef && tx.status !== 'failed'
             ? existingRef
             : `ps_trf_${tx.id.replace(/-/g, '').slice(0, 18)}_${claimRes.rows[0].retry_count + 1}`;
 
@@ -704,6 +711,7 @@ export class SalarySplitService {
           [transferReference, tx.id],
         );
 
+        transferAttempted = true;
         const transferRes = await this.paymentProvider.initiateTransfer({
           amountKobo,
           recipientCode,
@@ -742,7 +750,6 @@ export class SalarySplitService {
           );
         }
       } catch (err) {
-        failedCount += 1;
         const msg =
           err instanceof ProviderCredentialsMissingError || err instanceof ProviderApiError
             ? err.message
@@ -754,7 +761,12 @@ export class SalarySplitService {
           cycleId,
           error: msg,
         });
-        await this.markBeneficiaryTransferFailed(tx.id, tx.allocation_id, msg);
+        if (transferAttempted) {
+          await this.markBeneficiaryTransferUnknown(tx.id, tx.allocation_id, msg);
+        } else {
+          failedCount += 1;
+          await this.markBeneficiaryTransferFailed(tx.id, tx.allocation_id, msg);
+        }
       }
     }
 
@@ -764,7 +776,8 @@ export class SalarySplitService {
     await this.db.query(
       `UPDATE processing_jobs
        SET status = CASE WHEN $1 IN ('completed', 'partially_completed') THEN 'completed' ELSE 'failed' END,
-           attempts = attempts + 1,
+           locked_at = NULL,
+           locked_by = '',
            updated_at = NOW()
        WHERE idempotency_key = $2`,
       [cycleStatus, `split_cycle:${cycleId}`],
@@ -833,7 +846,7 @@ export class SalarySplitService {
          COUNT(*) FILTER (WHERE status = 'successful') AS successful,
          COUNT(*) FILTER (WHERE status = 'reversed') AS reversed,
          COUNT(*) FILTER (WHERE status = 'failed') AS failed,
-         COUNT(*) FILTER (WHERE status IN ('pending', 'processing')) AS pending
+         COUNT(*) FILTER (WHERE status IN ('pending', 'processing', 'unknown', 'reconciliation_required')) AS pending
        FROM payment_transactions
        WHERE salary_cycle_id = $1 AND tx_type IN ('savings_transfer', 'beneficiary_transfer')`,
       [cycleId],
@@ -995,6 +1008,29 @@ export class SalarySplitService {
       );
       await client.query(
         `UPDATE allocations SET status = 'failed', updated_at = NOW() WHERE id = $1 AND status NOT IN ('completed', 'reversed')`,
+        [allocationId],
+      );
+    });
+  }
+
+  public async markBeneficiaryTransferUnknown(
+    txId: string,
+    allocationId: string,
+    reason: string,
+  ): Promise<void> {
+    await this.db.transaction(async (client) => {
+      await client.query(
+        `UPDATE payment_transactions
+         SET status = 'unknown',
+             failure_reason = $1,
+             updated_at = NOW()
+         WHERE id = $2 AND status NOT IN ('successful', 'failed', 'reversed')`,
+        [reason, txId],
+      );
+      await client.query(
+        `UPDATE allocations
+         SET status = 'processing', updated_at = NOW()
+         WHERE id = $1 AND status NOT IN ('completed', 'failed', 'reversed')`,
         [allocationId],
       );
     });

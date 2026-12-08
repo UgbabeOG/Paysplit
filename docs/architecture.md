@@ -1,50 +1,39 @@
-# PaySplit System Architecture
+# PaySplit Architecture
 
-## 1. High-Level Topology
+## Intended target
 
-```
-[ React 19 SPA (Vite + Tailwind + TanStack Query) ]
-                     │  HTTPS + Bearer JWT
-                     ▼
-[ Express REST API & Webhook Gateway (server.ts / src/server/app.ts) ]
-   ├── Auth Middleware (Clerk @clerk/backend JWT | scrypt + HS256 fallback)
-   ├── Domain Services
-   │     ├── AllocationEngine (pure integer-kobo & bps math)
-   │     ├── LedgerService (ACID double-entry transactions & reconciliation)
-   │     └── SalarySplitService (idempotent cycle state machine & retries)
-   ├── Provider Adapters
-   │     ├── PaystackProvider (PaymentProvider interface: DVA, transfers, HMAC-SHA512)
-   │     ├── DojahKycProvider (BVN, NIN+Selfie liveness, HMAC-SHA256)
-   │     └── NotificationService (Persisted alerts + Resend transactional email)
-   └── PostgreSQL Storage (pg Pool for Neon | embedded PGlite 16)
+```text
+React + TypeScript + Vite
+          │ HTTPS / JSON
+          ▼
+Go REST API (/api/v1) ── pgx ── PostgreSQL
+          ├── verified authentication and ownership
+          ├── KYC and payment provider adapters
+          ├── integer-kobo allocation and double-entry ledger
+          ├── durable financial and notification jobs
+          └── audit and reconciliation
 ```
 
-## 2. Double-Entry Ledger Flow
+## Current state
 
-Every movement in NGN is stored in **integer kobo** (`BIGINT`). Five financial account types exist per user:
+The React/Vite frontend and substantial TypeScript/Express API remain in the repository as the existing application and migration source. Go currently provides startup/configuration, embedded PostgreSQL migrations, health/readiness, Clerk JWT verification, profile and salary profile APIs, ownership-scoped rule reads and allocation previews, and a tested integer-kobo allocation helper. The rest of the business workflows are not migrated. The Express implementation is a temporary migration bridge, not the intended production backend.
 
-| Account Type | Normal Balance | Purpose |
-| :--- | :--- | :--- |
-| `collection` | Debit (+) | Available funds inside the user's dedicated collection account |
-| `savings` | Debit (+) | User's internal PaySplit savings vault |
-| `allocation_clearing` | Debit (+) | Funds reserved during active split/transfer execution |
-| `external_disbursement` | Debit (+) | Settled payouts sent externally to beneficiaries |
-| `external_funding` | Credit (+) | Total verified incoming salary deposits |
+The frontend API client accepts `VITE_API_BASE_URL`. Only the Go routes listed in [API documentation](./api-documentation.md) currently work against it; other feature routes still require the legacy API. Do not perform production cutover until route-by-route migration and verification are complete.
 
-Invariant verified on every transaction and by `reconcileUserBalances()`:
-```
-collection + savings + allocation_clearing + external_disbursement === external_funding
-SUM(ledger_entries.debit) === SUM(ledger_entries.credit)
-```
+## Financial flow target
 
-## 3. Unified Automatic & Manual Split Pipeline
+1. Receive a signed provider webhook and durably deduplicate it.
+2. Verify the payment with the provider before crediting user-specific funds.
+3. Post a balanced immutable ledger transaction.
+4. Hold funds and notify the user if required KYC is incomplete.
+5. Once KYC is explicitly verified, enqueue processing.
+6. Lock the cycle, calculate deterministic integer-kobo allocations, and reserve funds.
+7. Execute internal savings postings and externally funded beneficiary transfers through idempotent jobs.
+8. Track uncertain provider outcomes using the original reference; reconcile before retry.
+9. Record reversals as new ledger transactions, and notify independently of financial outcomes.
 
-Both incoming Paystack `charge.success` webhooks and manual `POST /api/v1/salary-cycles/:id/process` calls route through `SalarySplitService.processSalaryCycle()`:
-1. Verify `kyc_records.status === 'verified'` (rejects with `403 KYC_NOT_VERIFIED` otherwise).
-2. Lock `salary_cycles` row (`FOR UPDATE`). If `status === 'completed'`, return idempotently.
-3. If `status === 'received'`, run `calculateAllocations()` on active rules, verify `collection` balance, reserve total allocated kobo (`DEBIT allocation_clearing`, `CREDIT collection`), and insert `allocations` + `payment_transactions` with deterministic `idempotency_key = "alloc:" + allocation.id`.
-4. Iterate unfinished `payment_transactions`:
-   - Skip any row already marked `successful`.
-   - Settle `savings_transfer` internally (`DEBIT savings`, `CREDIT allocation_clearing`).
-   - For `beneficiary_transfer`: if a prior `provider_reference` is `pending`/`processing`, call `verifyTransfer()` first before initiating a new transfer; otherwise ensure `transfer_recipient` and call `initiateTransfer()`.
-5. Derive cycle state (`completed`, `partially_completed`, `failed`, or `processing`), reconcile balances, and send non-blocking notifications.
+The flow above is the target design; only parts of the legacy TypeScript implementation and the Go allocation helper exist today. Provider custody/settlement is a release blocker.
+
+## Migration boundary
+
+Go uses PostgreSQL migrations embedded from `migrations/`; the TypeScript migration loader was kept compatible with renamed `.up.sql` files for transition. The Go migrator uses its own migration-version table. Remove Express only after verified feature parity, frontend cutover, and recovery/reconciliation tests.

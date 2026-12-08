@@ -1,5 +1,21 @@
 # PaySplit REST API Documentation
 
+> **Migration status:** Routes explicitly listed under “Go API implemented” are implemented by Go. All other routes below describe the legacy Express API and are not Go feature parity. Keep the frontend on the migration bridge until the remaining contracts have been migrated and verified.
+
+## Go API currently implemented
+
+- `GET /health` — process liveness, returns `{"status":"ok"}`.
+- `GET /ready` — PostgreSQL readiness, returns `{"status":"ready"}` or `503`.
+- `GET /api/v1/auth/config` — exposes the Clerk publishable key only when Clerk verification is configured; reports provider capabilities as unavailable.
+- `GET /api/v1/me`, `PUT /api/v1/me` — authenticated Clerk user profile read/update. User identity is resolved from the verified token and database mapping, never a request-supplied user ID.
+- `GET /api/v1/salary-profile`, `PUT /api/v1/salary-profile` — authenticated salary profile read/update with integer-kobo bounds.
+- `GET /api/v1/rules` — authenticated, ownership-scoped rule listing.
+- `POST /api/v1/allocations/preview` — authenticated, server-calculated integer-kobo preview using stored rules.
+
+The Go API does not yet provision user records from Clerk. Protected routes return `404` for a valid Clerk subject without an existing `users.auth_provider_id` mapping, and return `503` when Clerk is not configured. Rule mutation and all payment, KYC, ledger, worker, and admin routes remain unimplemented in Go.
+
+The remainder of this document is a migration inventory for the legacy API, not a claim of Go feature parity.
+
 All authenticated user endpoints require `Authorization: Bearer <user_token>` and enforce user ownership via `req.authUser.id` (`role === 'user'`) plus live `token_version` validation. Admin endpoints require an isolated `role === 'admin'` Bearer token issued by `/api/v1/admin/bootstrap` or `/api/v1/admin/login`.
 
 ## Health & Config

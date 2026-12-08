@@ -1,19 +1,18 @@
-# PaySplit Tool Choices & Technical Rationale
+# Tool Choices
 
-Only tools, libraries, and services actually integrated into this codebase are documented below.
-
-| Category | Tool Chosen | Why It Was Chosen |
-| :--- | :--- | :--- |
-| **Language & Runtime** | **TypeScript + Node.js 22 (`tsx`)** | Matches the existing repository toolchain in this container (where `go` is not installed), shares domain types cleanly between server and client, and provides strict compile-time safety (`tsc --noEmit`). |
-| **Backend Framework** | **Express 4** | Lightweight, explicit HTTP routing with raw-body capture (`verify` hook) essential for cryptographic webhook HMAC signature verification, plus clean middleware composition for auth, CORS, and rate limiting. |
-| **Frontend Framework** | **React 19 + Vite + Tailwind CSS v4** | Fast SPA bundling, component modularity, utility-first responsive layout, and zero-runtime CSS compilation. |
-| **Routing & State** | **React Router + TanStack Query** | Declarative protected client-side routing across all 17 screens paired with declarative server-state caching, loading/error states, and automatic invalidation after financial mutations. |
-| **Forms & Validation** | **React Hook Form + Zod** | Shared schema validation philosophy across frontend forms and Express API endpoints, ensuring invalid inputs are caught before hitting database transactions. |
-| **Charts & Icons** | **Recharts + Lucide React** | Clean responsive SVG salary-cycle bar charts and allocation distribution pie charts without heavy canvas dependencies, paired with consistent stroke icons. |
-| **Database** | **PostgreSQL (`pg` + `@electric-sql/pglite`)** | Relational integrity with `BIGINT` integer kobo, `UUID` primary keys, `CHECK` constraints, `UNIQUE` idempotency keys, and `FOR UPDATE` row locks. Uses `pg` Pool for Neon in production and embedded PostgreSQL 16 (`@electric-sql/pglite`) so identical SQL migrations run reliably in local preview and CI tests. |
-| **Authentication** | **Clerk (`@clerk/backend`, `@clerk/clerk-react`)** | Managed registration, login, and JWKS/JWT verification with a built-in cryptographic `scrypt` + HS256 fallback so the app remains testable before Clerk secrets are provisioned. |
-| **Nigerian KYC** | **Dojah Sandbox** | Official Nigerian BVN demographic matching, NIN + live selfie facial verification, and HMAC-SHA256 webhook callbacks. |
-| **Payments** | **Paystack Test Mode** | Supports Nigerian Dedicated Virtual Accounts (`preferred_bank: "test-bank"`), NUBAN transfer recipients, test payouts, transaction/transfer verification, and HMAC-SHA512 webhooks behind a clean `PaymentProvider` interface. |
-| **Transactional Email** | **Resend** | Simple server-side REST SDK for transactional welcome, KYC, and salary split alerts with non-blocking delivery logging. |
-| **Testing** | **Node.js Test Runner (`node:test` via `tsx --test`)** | Zero-overhead native TypeScript test execution verifying allocation math, double-entry ledger balance, idempotency, retries, and API security against real PostgreSQL. |
-| **Hosting Targets** | **Render (Docker) + Neon (PostgreSQL) + Vercel (optional SPA)** | Free-tier compatible architecture using standard `Dockerfile` health checks, pooled PostgreSQL, and environment-based configuration. |
+| Area | Selected | Rationale / status |
+|---|---|---|
+| Frontend | React, TypeScript, Vite | Existing UI and user experience are to be preserved; no rebuild planned. |
+| Frontend package manager | Bun | The repository has `bun.lock`; CI uses frozen Bun installs for consistency. npm should not rewrite or replace that lockfile. |
+| Backend | Go `net/http` and `ServeMux` | Standard library reduces dependencies and provides explicit HTTP behavior. Current Go API is only foundation/health; feature migration remains incomplete. Chi or another small router may be evaluated only if route needs justify it. |
+| PostgreSQL | PostgreSQL + pgx/pgxpool | Production relational database, parameterized queries, transactions, and pool support; no local fallback in Go. |
+| Migrations | golang-migrate | Embeddable migration source and explicit version tracking. Existing schema SQL is embedded; migration compatibility must be integration-tested against PostgreSQL. |
+| Money | `int64` kobo + PostgreSQL `BIGINT` | Avoids binary floating-point currency calculations. |
+| Logging | Go `log/slog` JSON handler | Structured standard-library logging without adding an external dependency. Sensitive request/provider data is excluded. |
+| Authentication | Clerk intended | Existing project uses Clerk packages. Go JWT/JWKS validation is not yet implemented; no fake authentication fallback is acceptable. |
+| KYC | Dojah sandbox intended | Existing provider adapter exists; genuine verification depends on supported endpoints, valid credentials, and documented capabilities. |
+| Payments | Paystack test mode only pending review | Existing adapter must not imply general provider balance is segregated. Official docs were inaccessible during audit; live payouts are blocked until validated. |
+| Email | Resend intended | Existing dependency/legacy service; Go retryable notification worker is not implemented. |
+| Hosting | Vercel frontend, Render-compatible Go container, Neon-compatible PostgreSQL | Matches frontend/API/database separation and affordable managed services. No deployment has been performed. |
+| CI | GitHub Actions | Runs Go formatting/test/vet/build, Bun frontend checks, and Docker build without requiring production credentials. |
+| Alternatives | Fiber/Gin; SQLc; hosted queues | Not selected for the initial Go slice to keep dependencies small. Revisit only when feature needs justify them; persistent PostgreSQL jobs are the intended direction. |

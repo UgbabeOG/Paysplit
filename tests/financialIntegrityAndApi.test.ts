@@ -136,6 +136,7 @@ class TestPaymentProvider implements PaymentProvider {
 }
 
 async function startTestHarness() {
+  process.env.DEV_ADMIN_BOOTSTRAP = 'true';
   const db = await createDatabase({ pgliteDir: 'memory://' });
   const paymentProvider = new TestPaymentProvider();
   const kycProvider = new DojahKycProvider();
@@ -406,7 +407,7 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       assert.equal(h.paymentProvider.transferCalls.length, 0);
     }
 
-    // 9b. Incoming DVA webhook while user KYC is non-verified must NOT credit ledger
+    // 9b. Verified incoming funds are recorded and held while user KYC is incomplete
     h.paymentProvider.verifiedPayments.set('SAL_BLOCKED_KYC', {
       reference: 'SAL_BLOCKED_KYC',
       amountKobo: 10_000_000,
@@ -432,7 +433,20 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       body: blockedWhPayload,
     });
     assert.equal(blockedWhRes.status, 200);
-    assert.equal(((await blockedWhRes.json()) as { status?: string }).status, 'ignored');
+    assert.equal(((await blockedWhRes.json()) as { status?: string }).status, 'processed');
+    const heldCycle = await h.db.query<{ status: string; gross_amount_kobo: string }>(
+      `SELECT status, gross_amount_kobo FROM salary_cycles WHERE user_id = $1 AND provider_reference = $2`,
+      [userA.user.id, 'SAL_BLOCKED_KYC'],
+    );
+    assert.equal(heldCycle.rows.length, 1);
+    assert.equal(heldCycle.rows[0].status, 'received');
+    assert.equal(Number(heldCycle.rows[0].gross_amount_kobo), 10_000_000);
+    const heldCredit = await h.db.query<{ status: string }>(
+      `SELECT status FROM payment_transactions WHERE user_id = $1 AND idempotency_key = $2`,
+      [userA.user.id, 'salary:SAL_BLOCKED_KYC'],
+    );
+    assert.equal(heldCredit.rows[0]?.status, 'successful');
+    assert.equal(h.paymentProvider.transferCalls.length, 0);
 
     // 10. Simulate KYC verified in DB and enable autoSplitEnabled, then test partial completion + retry!
     await h.db.query(`UPDATE kyc_records SET status = 'verified', verified_at = NOW() WHERE user_id = $1`, [
@@ -489,11 +503,11 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     };
     assert.equal(retryBody.cycleStatus, 'completed');
     assert.equal(h.paymentProvider.transferCalls.length, 3); // 2 initial + 1 retry = 3 total!
-    assert.equal(retryBody.reconciliation.collectionKobo, 29_000_000); // 60M - (6M + 5M + 20M) = 29M
+    assert.equal(retryBody.reconciliation.collectionKobo, 39_000_000); // held 10M plus the 29M unallocated remainder
     assert.equal(retryBody.reconciliation.savingsKobo, 20_000_000);
     assert.equal(retryBody.reconciliation.externalDisbursementKobo, 11_000_000);
     assert.equal(retryBody.reconciliation.allocationClearingKobo, 0);
-    assert.equal(retryBody.reconciliation.externalFundingKobo, 60_000_000);
+    assert.equal(retryBody.reconciliation.externalFundingKobo, 70_000_000);
     assert.equal(retryBody.reconciliation.equationBalanced, true);
     assert.equal(retryBody.reconciliation.entriesBalanced, true);
     assert.equal(retryBody.reconciliation.projectionsMatchLedger, true);
@@ -513,9 +527,9 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
         ledgerBalanced: boolean;
       };
     };
-    assert.equal(dashBody.balances.totalIncomingSalaryKobo, 60_000_000);
-    assert.equal(dashBody.balances.periodSalaryReceivedKobo, 60_000_000);
-    assert.equal(dashBody.balances.collectionAccountBalanceKobo, 29_000_000);
+    assert.equal(dashBody.balances.totalIncomingSalaryKobo, 70_000_000);
+    assert.equal(dashBody.balances.periodSalaryReceivedKobo, 70_000_000);
+    assert.equal(dashBody.balances.collectionAccountBalanceKobo, 39_000_000);
     assert.equal(dashBody.balances.savingsBalanceKobo, 20_000_000);
     assert.equal(dashBody.balances.totalDistributedKobo, 31_000_000);
     assert.equal(dashBody.balances.ledgerBalanced, true);

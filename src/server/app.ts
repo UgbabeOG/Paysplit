@@ -125,6 +125,27 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     }
   }
 
+  async function enqueueHeldSalaryCycles(userId: string): Promise<void> {
+    await db.query(
+      `INSERT INTO processing_jobs (job_type, idempotency_key, payload, status, next_run_at)
+       SELECT 'split_salary_cycle',
+              'split_cycle:' || sc.id,
+              jsonb_build_object('salaryCycleId', sc.id, 'userId', sc.user_id),
+              'pending',
+              NOW()
+       FROM salary_cycles sc
+       JOIN salary_profiles sp ON sp.user_id = sc.user_id
+       WHERE sc.user_id = $1
+         AND sc.status IN ('received', 'processing')
+         AND sp.auto_split_enabled = TRUE
+       ON CONFLICT (idempotency_key) DO UPDATE
+       SET status = 'pending', attempts = 0, next_run_at = NOW(),
+           locked_at = NULL, locked_by = '', last_error = '', updated_at = NOW()
+       WHERE processing_jobs.status NOT IN ('completed', 'running')`,
+      [userId],
+    );
+  }
+
   // Scoped CORS middleware (strict origin host equality, no wildcard on authenticated routes)
   app.use((req, res, next) => {
     const origin = req.headers.origin;
@@ -1139,7 +1160,6 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         return res.status(400).json({ error: 'Invalid requery payload' });
       }
       const uid = req.authUser!.id;
-      await assertUserKycVerified(uid, 'verify_salary_inflow', 'collection_account', '', getClientIp(req));
 
       const caRes = await db.query<{ id: string; account_number: string; bank_slug: string }>(
         `SELECT id, account_number, bank_slug FROM collection_accounts WHERE user_id = $1`,
@@ -1498,6 +1518,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
            WHERE user_id = $7`,
           [finalStatus, livenessStatus, confidence, providerRef, providerCode, rejectionReason, uid],
         );
+        if (finalStatus === 'verified') {
+          await enqueueHeldSalaryCycles(uid);
+        }
 
         await db.query(
           `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
@@ -1576,6 +1599,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         `UPDATE kyc_records SET status = $1, verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE verified_at END, updated_at = NOW() WHERE user_id = $2`,
         [mapped, uid],
       );
+      if (mapped === 'verified') {
+        await enqueueHeldSalaryCycles(uid);
+      }
       res.json({ status: mapped, providerStatus: statusResult.status });
     } catch (err) {
       next(err);
@@ -2807,12 +2833,14 @@ export function createPaySplitApp(deps: AppDependencies): Express {
 
   app.post('/api/v1/admin/bootstrap', authRateLimit, async (req, res, next) => {
     try {
+      if (process.env.NODE_ENV === 'production') {
+        return res.status(404).json({ error: 'Admin bootstrap is disabled in production.' });
+      }
+      if (process.env.DEV_ADMIN_BOOTSTRAP?.trim() !== 'true') {
+        return res.status(403).json({ error: 'Development admin bootstrap is not enabled.' });
+      }
       if (process.env.ADMIN_PASSCODE?.trim()) {
         return res.status(409).json({ error: 'Admin access is already configured via ADMIN_PASSCODE.' });
-      }
-      const existing = await db.query<{ cnt: string }>(`SELECT COUNT(*) AS cnt FROM admin_accounts`);
-      if (Number(existing.rows[0]?.cnt ?? 0) > 0) {
-        return res.status(409).json({ error: 'An admin account has already been claimed.' });
       }
       const schema = z.object({
         email: z.string().email().max(255),
@@ -2825,13 +2853,21 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
       const email = parsed.data.email.toLowerCase();
       const passwordHash = await hashPassword(parsed.data.password);
-      const inserted = await db.query<{ id: string; email: string; display_name: string; token_version: number }>(
-        `INSERT INTO admin_accounts (email, password_hash, display_name, token_version)
-         VALUES ($1, $2, $3, 1)
-         RETURNING id, email, display_name, token_version`,
-        [email, passwordHash, parsed.data.displayName],
-      );
-      const admin = inserted.rows[0];
+      const admin = await db.transaction(async (client) => {
+        await client.query('LOCK TABLE admin_accounts IN EXCLUSIVE MODE');
+        const existing = await client.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM admin_accounts');
+        if (Number(existing.rows[0]?.cnt ?? 0) > 0) return null;
+        const inserted = await client.query<{ id: string; email: string; display_name: string; token_version: number }>(
+          `INSERT INTO admin_accounts (email, password_hash, display_name, token_version)
+           VALUES ($1, $2, $3, 1)
+           RETURNING id, email, display_name, token_version`,
+          [email, passwordHash, parsed.data.displayName],
+        );
+        return inserted.rows[0] ?? null;
+      });
+      if (!admin) {
+        return res.status(409).json({ error: 'An admin account has already been claimed.' });
+      }
       const token = signLocalToken({
         sub: admin.id,
         email: admin.email,
@@ -3360,6 +3396,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
            updated_at = NOW()`,
         [uid, status, status === 'verified' ? '' : rejectionReason],
       );
+      if (status === 'verified') {
+        await enqueueHeldSalaryCycles(uid);
+      }
 
       await db.query(
         `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
@@ -3531,29 +3570,26 @@ export function createPaySplitApp(deps: AppDependencies): Express {
               [targetUid],
             );
             const kycStatus = kycRes.rows[0]?.status ?? 'unverified';
+            await splitService.recordIncomingSalaryPayment({
+              userId: targetUid,
+              collectionAccountId: caRes.rows[0].id,
+              providerReference: verified.reference,
+              grossAmountKobo: verified.amountKobo,
+              senderName: verified.senderName,
+              senderBank: verified.senderBank,
+              receivedAt: verified.paidAt,
+            });
             if (kycStatus !== 'verified') {
-              webhookStatus = 'ignored';
-              webhookError = `KYC_NOT_VERIFIED (${kycStatus})`;
               const uEmailRes = await db.query<{ email: string }>(`SELECT email FROM users WHERE id = $1`, [targetUid]);
               if (uEmailRes.rows[0]?.email) {
                 await notifications.notifyUser({
                   userId: targetUid,
                   email: uEmailRes.rows[0].email,
                   category: 'kyc_blocked_deposit',
-                  title: 'Incoming Deposit Held Pending KYC Verification',
-                  message: `An incoming deposit (${verified.reference}) arrived while your KYC status is ${kycStatus}. Complete KYC verification to activate salary collection credits and splits.`,
+                  title: 'Incoming Salary Held Pending KYC',
+                  message: `Your verified incoming payment (${verified.reference}) has been recorded and held. Complete KYC before salary allocations or beneficiary disbursements can proceed.`,
                 });
               }
-            } else {
-              await splitService.recordIncomingSalaryPayment({
-                userId: targetUid,
-                collectionAccountId: caRes.rows[0].id,
-                providerReference: verified.reference,
-                grossAmountKobo: verified.amountKobo,
-                senderName: verified.senderName,
-                senderBank: verified.senderBank,
-                receivedAt: verified.paidAt,
-              });
             }
           } else {
             webhookStatus = 'ignored';
@@ -3670,14 +3706,18 @@ export function createPaySplitApp(deps: AppDependencies): Express {
               : lower === 'requires_review' || lower === 'review'
                 ? 'requires_review'
                 : 'pending';
-        await db.query(
+        const updated = await db.query<{ user_id: string }>(
           `UPDATE kyc_records
            SET status = $1,
                verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE verified_at END,
                updated_at = NOW()
-           WHERE provider_reference = $2`,
+           WHERE provider_reference = $2
+           RETURNING user_id`,
           [status, payload.reference_id],
         );
+        if (status === 'verified' && updated.rows[0]?.user_id) {
+          await enqueueHeldSalaryCycles(updated.rows[0].user_id);
+        }
       }
 
       await db.query(`UPDATE webhook_events SET status = 'processed', processed_at = NOW() WHERE id = $1`, [

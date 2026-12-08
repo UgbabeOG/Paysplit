@@ -38,11 +38,14 @@ export class PaystackProvider implements PaymentProvider {
     if (!key) {
       throw new ProviderCredentialsMissingError('Paystack', ['PAYSTACK_SECRET_KEY']);
     }
+    if (!key.startsWith('sk_test_')) {
+      throw new ProviderApiError('paystack', 403, 'This build only permits Paystack test-mode credentials.', 'TEST_MODE_ONLY');
+    }
     return key;
   }
 
   public isConfigured(): boolean {
-    return Boolean(process.env.PAYSTACK_SECRET_KEY?.trim());
+    return Boolean(process.env.PAYSTACK_SECRET_KEY?.trim().startsWith('sk_test_'));
   }
 
   private async request<T>(method: string, endpoint: string, body?: unknown): Promise<T> {
@@ -201,20 +204,29 @@ export class PaystackProvider implements PaymentProvider {
         receiver_bank_account_number?: string;
       };
     }>('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+    if (
+      !data ||
+      data.reference !== reference ||
+      !Number.isSafeInteger(data.amount) ||
+      data.amount <= 0 ||
+      data.currency !== 'NGN'
+    ) {
+      throw new ProviderApiError('paystack', 502, 'Paystack returned incomplete or invalid payment details.', 'MALFORMED_RESPONSE');
+    }
 
     const normalizedStatus =
       data.status === 'success' ? 'success' : data.status === 'failed' ? 'failed' : 'pending';
 
     return {
       reference: data.reference,
-      amountKobo: Math.round(Number(data.amount)),
-      currency: data.currency || 'NGN',
+      amountKobo: data.amount,
+      currency: data.currency,
       status: normalizedStatus,
       channel: data.channel ?? data.authorization?.channel,
-      senderName: data.authorization?.sender_name ?? 'Employer Payroll',
-      senderBank: data.authorization?.sender_bank ?? 'Paystack Test Bank',
+      senderName: data.authorization?.sender_name ?? '',
+      senderBank: data.authorization?.sender_bank ?? '',
       receiverAccountNumber: data.authorization?.receiver_bank_account_number ?? '',
-      paidAt: data.paid_at ?? new Date().toISOString(),
+      paidAt: data.paid_at,
     };
   }
 
@@ -298,7 +310,7 @@ export class PaystackProvider implements PaymentProvider {
 
 function mapPaystackTransferStatus(
   status: string,
-): 'pending' | 'processing' | 'successful' | 'failed' | 'reversed' {
+): 'pending' | 'processing' | 'unknown' | 'successful' | 'failed' | 'reversed' {
   switch (status) {
     case 'success':
       return 'successful';
@@ -310,6 +322,6 @@ function mapPaystackTransferStatus(
     case 'pending':
       return 'pending';
     default:
-      return 'processing';
+      return 'unknown';
   }
 }

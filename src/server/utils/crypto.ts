@@ -9,6 +9,19 @@ function isProductionEnv(): boolean {
 
 export function assertProductionSecrets(): void {
   if (!isProductionEnv()) return;
+  const required = [
+    'DATABASE_URL',
+    'CLERK_SECRET_KEY',
+    'DOJAH_APP_ID',
+    'DOJAH_SECRET_KEY',
+    'PAYSTACK_SECRET_KEY',
+    'RESEND_API_KEY',
+    'ADMIN_PASSCODE',
+  ];
+  const missing = required.filter((name) => !process.env[name]?.trim());
+  if (missing.length > 0) {
+    throw new Error(`FATAL: Missing production configuration: ${missing.join(', ')}.`);
+  }
   const sessionSecret = process.env.SESSION_SECRET?.trim();
   if (!sessionSecret || sessionSecret.length < 32) {
     throw new Error('FATAL: SESSION_SECRET must be set (>= 32 chars) in production.');
@@ -78,7 +91,11 @@ export function decryptKycValue(ciphertext: string): string {
 }
 
 export function hashKycValue(plaintext: string): string {
-  return crypto.createHash('sha256').update(plaintext).digest('hex');
+  const fingerprintKey = crypto
+    .createHmac('sha256', getKycEncryptionKey())
+    .update('paysplit:kyc-fingerprint:v1')
+    .digest();
+  return crypto.createHmac('sha256', fingerprintKey).update(plaintext).digest('hex');
 }
 
 export function maskIdentityNumber(value: string): string {

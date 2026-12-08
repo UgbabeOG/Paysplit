@@ -1,4 +1,4 @@
--- 002_wallets_countries_admin.sql
+-- 002_wallets_countries_admin.up.sql
 -- Adds multi-wallet support, max-one-rule-per-destination constraints,
 -- email verification & country/international KYC fields, and admin accounts.
 

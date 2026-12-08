@@ -1,29 +1,22 @@
-# Production Dockerfile for PaySplit Full-Stack Service (Render / Cloud Run)
-FROM node:22-alpine AS builder
+FROM golang:1.25-alpine AS builder
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY backend ./backend
+COPY migrations ./migrations
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/paysplit-api ./backend/cmd/api
+
+FROM gcr.io/distroless/base-debian12:nonroot
 WORKDIR /app
+ENV APP_ENV=production
+ENV PORT=8080
 
-COPY package*.json ./
-RUN npm ci
+COPY --from=builder /out/paysplit-api /app/paysplit-api
 
-COPY . .
-RUN npm run build
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
+  CMD ["/app/paysplit-api", "healthcheck"]
 
-FROM node:22-alpine AS runner
-WORKDIR /app
-ENV NODE_ENV=production
-ENV PORT=3000
-
-COPY package*.json ./
-RUN npm ci --omit=dev
-
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/server.ts ./server.ts
-COPY --from=builder /app/src/server ./src/server
-COPY --from=builder /app/migrations ./migrations
-COPY --from=builder /app/tsconfig.json ./tsconfig.json
-
-EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:3000/health || exit 1
-
-CMD ["npx", "tsx", "server.ts"]
+ENTRYPOINT ["/app/paysplit-api"]

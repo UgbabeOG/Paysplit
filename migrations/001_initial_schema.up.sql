@@ -1,4 +1,4 @@
--- PaySplit PostgreSQL Schema (001_initial_schema.sql)
+-- PaySplit PostgreSQL Schema (001_initial_schema.up.sql)
 -- All financial amounts are stored in integer kobo (BIGINT). 1 NGN = 100 kobo.
 -- Uses built-in PostgreSQL 13+ gen_random_uuid() for UUID generation.
 

@@ -25,7 +25,7 @@ export interface DojahNinSelfieResult {
   providerCode: DojahProviderCode;
 }
 
-function mapDojahErrorCode(status: number, message: string, context: 'bvn' | 'nin' | 'status'): DojahProviderCode {
+function mapDojahErrorCode(status: number, message: string, context: 'bvn' | 'nin'): DojahProviderCode {
   const lower = message.toLowerCase();
   if (status === 408 || status === 504 || lower.includes('timeout')) return 'TIMEOUT';
   if (status === 404 || lower.includes('not found') || lower.includes('invalid') || lower.includes('does not exist')) {
@@ -93,7 +93,7 @@ export class DojahKycProvider {
       );
     }
 
-    const json = (await res.json().catch(() => ({}))) as {
+    let json: {
       error?: string;
       entity?: {
         bvn?: { status?: boolean };
@@ -102,16 +102,28 @@ export class DojahKycProvider {
         reference_id?: string;
       };
     };
-
-    if (!res.ok || json.error) {
-      const msg = json.error || 'Dojah BVN lookup failed';
-      throw new ProviderApiError('dojah', res.status || 502, msg, mapDojahErrorCode(res.status, msg, 'bvn'));
+    try {
+      json = (await res.json()) as typeof json;
+    } catch {
+      throw new ProviderApiError('dojah', 502, 'Dojah returned an invalid BVN response.', 'MALFORMED_RESPONSE');
     }
 
-    const firstNameMatch = json.entity?.first_name?.status ?? true;
-    const lastNameMatch = json.entity?.last_name?.status ?? true;
-    const bvnValid = json.entity?.bvn?.status ?? true;
-    const matched = Boolean(bvnValid && firstNameMatch && lastNameMatch);
+    if (!res.ok || json.error) {
+      const msg = 'Dojah BVN lookup failed.';
+      throw new ProviderApiError('dojah', res.status || 502, msg, mapDojahErrorCode(res.status, json.error || msg, 'bvn'));
+    }
+
+    const entity = json.entity;
+    if (typeof entity?.bvn?.status !== 'boolean') {
+      throw new ProviderApiError('dojah', 502, 'Dojah BVN response omitted the required identifier result.', 'MALFORMED_RESPONSE');
+    }
+    const firstNameMatch = input.firstName ? entity.first_name?.status === true : true;
+    const lastNameMatch = input.lastName ? entity.last_name?.status === true : true;
+    const bvnValid = entity.bvn.status === true;
+    if (typeof entity.reference_id !== 'string' || !entity.reference_id.trim()) {
+      throw new ProviderApiError('dojah', 502, 'Dojah BVN response omitted its provider reference.', 'MALFORMED_RESPONSE');
+    }
+    const matched = bvnValid && firstNameMatch && lastNameMatch;
     const providerCode: DojahProviderCode = !bvnValid
       ? 'INVALID_ID'
       : matched
@@ -122,7 +134,7 @@ export class DojahKycProvider {
       matched,
       firstNameMatch: Boolean(firstNameMatch),
       lastNameMatch: Boolean(lastNameMatch),
-      referenceId: json.entity?.reference_id ?? `dojah_bvn_${Date.now()}`,
+      referenceId: entity.reference_id,
       providerCode,
     };
   }
@@ -133,6 +145,10 @@ export class DojahKycProvider {
     threshold?: number;
   }): Promise<DojahNinSelfieResult> {
     const { appId, secretKey } = this.getCredentials();
+    const threshold = input.threshold ?? 90;
+    if (!Number.isFinite(threshold) || threshold < 50 || threshold > 100) {
+      throw new Error('Dojah selfie threshold must be between 50 and 100.');
+    }
     const cleanedSelfie = input.selfieBase64.replace(/^data:image\/\w+;base64,/, '');
 
     let res: Response;
@@ -147,7 +163,7 @@ export class DojahKycProvider {
         body: JSON.stringify({
           nin: input.nin,
           selfie_image: cleanedSelfie,
-          threshold: input.threshold ?? 85,
+          threshold,
         }),
         signal: AbortSignal.timeout(20_000),
       });
@@ -161,26 +177,38 @@ export class DojahKycProvider {
       );
     }
 
-    const json = (await res.json().catch(() => ({}))) as {
+    let json: {
       error?: string;
       entity?: {
         selfie_verification?: { match?: boolean; confidence_value?: number };
         reference_id?: string;
       };
     };
-
-    if (!res.ok || json.error) {
-      const msg = json.error || 'Dojah NIN & selfie verification failed';
-      throw new ProviderApiError('dojah', res.status || 502, msg, mapDojahErrorCode(res.status, msg, 'nin'));
+    try {
+      json = (await res.json()) as typeof json;
+    } catch {
+      throw new ProviderApiError('dojah', 502, 'Dojah returned an invalid NIN selfie response.', 'MALFORMED_RESPONSE');
     }
 
-    const match = Boolean(json.entity?.selfie_verification?.match);
-    const confidence = Number(json.entity?.selfie_verification?.confidence_value ?? (match ? 95 : 0));
+    if (!res.ok || json.error) {
+      const msg = 'Dojah NIN & selfie verification failed.';
+      throw new ProviderApiError('dojah', res.status || 502, msg, mapDojahErrorCode(res.status, json.error || msg, 'nin'));
+    }
+
+    const verification = json.entity?.selfie_verification;
+    const referenceId = json.entity?.reference_id;
+    if (typeof verification?.match !== 'boolean' || typeof verification.confidence_value !== 'number' ||
+        !Number.isFinite(verification.confidence_value) || verification.confidence_value < 0 ||
+        verification.confidence_value > 100 || typeof referenceId !== 'string' || !referenceId.trim()) {
+      throw new ProviderApiError('dojah', 502, 'Dojah selfie response omitted an explicit verification result.', 'MALFORMED_RESPONSE');
+    }
+    const match = verification.match && verification.confidence_value >= threshold;
+    const confidence = verification.confidence_value;
 
     return {
       matched: match,
       confidence,
-      referenceId: json.entity?.reference_id ?? `dojah_nin_${Date.now()}`,
+      referenceId,
       providerCode: match ? 'VERIFIED' : 'LIVENESS_FAILED',
     };
   }
@@ -191,58 +219,80 @@ export class DojahKycProvider {
     lastName?: string;
     dob?: string;
     selfieBase64: string;
+    threshold?: number;
   }): Promise<{ matched: boolean; confidence: number; referenceId: string; providerCode: DojahProviderCode }> {
-    const bvnRes = await this.verifyBvn({
-      bvn: input.bvn,
-      firstName: input.firstName,
-      lastName: input.lastName,
-      dob: input.dob,
-    });
-    const cleanedSelfie = input.selfieBase64.replace(/^data:image\/\w+;base64,/, '');
-    if (!bvnRes.matched) {
-      return {
-        matched: false,
-        confidence: 0,
-        referenceId: bvnRes.referenceId,
-        providerCode: bvnRes.providerCode,
-      };
+    const { appId, secretKey } = this.getCredentials();
+    const threshold = input.threshold ?? 90;
+    if (!Number.isFinite(threshold) || threshold < 50 || threshold > 100) {
+      throw new Error('Dojah selfie threshold must be between 50 and 100.');
     }
-    const hasValidImage = cleanedSelfie.length >= 32;
+    const cleanedSelfie = input.selfieBase64.replace(/^data:image\/\w+;base64,/, '');
+    let res: Response;
+    try {
+      res = await fetch(`${this.getBaseUrl()}/api/v1/kyc/bvn/verify`, {
+        method: 'POST',
+        headers: {
+          AppId: appId,
+          Authorization: secretKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ bvn: input.bvn, selfie_image: cleanedSelfie, threshold }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (err) {
+      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.message.toLowerCase().includes('timeout'));
+      throw new ProviderApiError(
+        'dojah',
+        isTimeout ? 504 : 502,
+        isTimeout ? 'Dojah BVN selfie verification timed out.' : 'Dojah BVN selfie service could not be reached.',
+        isTimeout ? 'TIMEOUT' : 'PROVIDER_API_ERROR',
+      );
+    }
+
+    let json: {
+      error?: string;
+      entity?: {
+        selfie_verification?: { match?: boolean; confidence_value?: number };
+        reference_id?: string;
+      };
+    };
+    try {
+      json = (await res.json()) as typeof json;
+    } catch {
+      throw new ProviderApiError('dojah', 502, 'Dojah returned an invalid BVN selfie response.', 'MALFORMED_RESPONSE');
+    }
+    if (!res.ok || json.error) {
+      const msg = 'Dojah BVN selfie verification failed.';
+      throw new ProviderApiError('dojah', res.status || 502, msg, mapDojahErrorCode(res.status, json.error || msg, 'bvn'));
+    }
+    const verification = json.entity?.selfie_verification;
+    const referenceId = json.entity?.reference_id;
+    if (typeof verification?.match !== 'boolean' || typeof verification.confidence_value !== 'number' ||
+        !Number.isFinite(verification.confidence_value) || verification.confidence_value < 0 ||
+        verification.confidence_value > 100 || typeof referenceId !== 'string' || !referenceId.trim()) {
+      throw new ProviderApiError('dojah', 502, 'Dojah BVN selfie response omitted an explicit verification result.', 'MALFORMED_RESPONSE');
+    }
+    const confidence = verification.confidence_value;
+    const matched = verification.match && confidence >= threshold;
     return {
-      matched: hasValidImage,
-      confidence: hasValidImage ? 92 : 0,
-      referenceId: bvnRes.referenceId,
-      providerCode: hasValidImage ? 'VERIFIED' : 'LIVENESS_FAILED',
+      matched,
+      confidence,
+      referenceId,
+      providerCode: matched ? 'VERIFIED' : 'LIVENESS_FAILED',
     };
   }
 
-  public async getVerificationStatus(referenceId: string): Promise<{ status: string }> {
-    const { appId, secretKey } = this.getCredentials();
-    const params = new URLSearchParams({ reference_id: referenceId });
-    const res = await fetch(`${this.getBaseUrl()}/api/v1/kyc/verification?${params.toString()}`, {
-      method: 'GET',
-      headers: {
-        AppId: appId,
-        Authorization: secretKey,
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    const json = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      entity?: { verification_status?: string };
-    };
-
-    if (!res.ok || json.error) {
-      const msg = json.error || 'Dojah status lookup failed';
-      throw new ProviderApiError('dojah', res.status || 502, msg, mapDojahErrorCode(res.status, msg, 'status'));
-    }
-
-    return { status: json.entity?.verification_status ?? 'Pending' };
+  public async getVerificationStatus(_referenceId: string): Promise<{ status: string }> {
+    throw new ProviderApiError(
+      'dojah',
+      501,
+      'Dojah verification status lookup is unavailable until a documented status endpoint is confirmed.',
+      'FEATURE_UNSUPPORTED',
+    );
   }
 
   public verifyWebhookSignature(rawBody: Buffer | string, signatureHeader: string | undefined): boolean {
-    const secret = process.env.DOJAH_WEBHOOK_SECRET?.trim() || process.env.DOJAH_SECRET_KEY?.trim();
+    const secret = process.env.DOJAH_WEBHOOK_SECRET?.trim();
     if (!secret || !signatureHeader) {
       return false;
     }

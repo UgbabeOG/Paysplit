@@ -20,6 +20,15 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+
+function resolveApiUrl(path: string): string {
+  if (!path.startsWith('/')) {
+    throw new Error('API paths must be root-relative.');
+  }
+  return `${API_BASE_URL}${path}`;
+}
+
 export async function apiFetch<T>(
   path: string,
   options: {
@@ -35,7 +44,7 @@ export async function apiFetch<T>(
     headers.Authorization = `Bearer ${options.token}`;
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiUrl(path), {
     method: options.method ?? 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -73,7 +82,7 @@ export async function downloadWithAuth(
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const res = await fetch(path, { headers });
+  const res = await fetch(resolveApiUrl(path), { headers });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     let msg = `Download failed (${res.status})`;

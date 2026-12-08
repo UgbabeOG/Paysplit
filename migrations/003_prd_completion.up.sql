@@ -1,4 +1,4 @@
--- 003_prd_completion.sql
+-- 003_prd_completion.up.sql
 -- Adds expanded KYC states & BVN/NIN choice, wallet/beneficiary categories,
 -- beneficiary verification flags, skip_reason on allocations, fee/refund tx types,
 -- token revocation & password reset fields, and admin audit actor metadata.
