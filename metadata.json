@@ -1,0 +1,6 @@
+{
+  "name": "PaySplit",
+  "description": "Automated Nigerian salary splitting, double-entry financial ledger, Nigerian KYC verification, and dedicated collection account platform.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

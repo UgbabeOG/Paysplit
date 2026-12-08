@@ -1,0 +1,193 @@
+import React from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { PaySplitAuthProvider, usePaySplitAuth } from './lib/authContext.tsx';
+import { LandingPage } from './pages/LandingPage.tsx';
+import { LoginPage, OnboardingPage, RegisterPage } from './pages/AuthPages.tsx';
+import { DashboardPage } from './pages/DashboardPage.tsx';
+import { KycPage } from './pages/KycPage.tsx';
+import { SalarySettingsPage } from './pages/SalarySettingsPage.tsx';
+import { BeneficiariesPage } from './pages/BeneficiariesPage.tsx';
+import { RulesPage } from './pages/RulesPage.tsx';
+import { SavingsPage } from './pages/SavingsPage.tsx';
+import { CycleDetailPage, CyclesPage } from './pages/CyclesPage.tsx';
+import {
+  ReceiptPage,
+  StatementsPage,
+  TransactionDetailPage,
+  TransactionsPage,
+} from './pages/TransactionsPage.tsx';
+import {
+  NotificationsPage,
+  ProfileSettingsPage,
+} from './pages/NotificationsAndProfilePages.tsx';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      staleTime: 10_000,
+    },
+  },
+});
+
+function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { isLoading, isAuthenticated } = usePaySplitAuth();
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] text-sm text-slate-500">
+        Verifying session...
+      </div>
+    );
+  }
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
+}
+
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <PaySplitAuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<LandingPage />} />
+            <Route path="/login/*" element={<LoginPage />} />
+            <Route path="/register/*" element={<RegisterPage />} />
+
+            <Route
+              path="/onboarding"
+              element={
+                <ProtectedRoute>
+                  <OnboardingPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/dashboard"
+              element={
+                <ProtectedRoute>
+                  <DashboardPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/kyc"
+              element={
+                <ProtectedRoute>
+                  <KycPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/settings/salary"
+              element={
+                <ProtectedRoute>
+                  <SalarySettingsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/beneficiaries"
+              element={
+                <ProtectedRoute>
+                  <BeneficiariesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/rules"
+              element={
+                <ProtectedRoute>
+                  <RulesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/rules/preview"
+              element={
+                <ProtectedRoute>
+                  <RulesPage focusPreview />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/savings"
+              element={
+                <ProtectedRoute>
+                  <SavingsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/cycles"
+              element={
+                <ProtectedRoute>
+                  <CyclesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/cycles/:id"
+              element={
+                <ProtectedRoute>
+                  <CycleDetailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/transactions"
+              element={
+                <ProtectedRoute>
+                  <TransactionsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/transactions/:id"
+              element={
+                <ProtectedRoute>
+                  <TransactionDetailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/transactions/:id/receipt"
+              element={
+                <ProtectedRoute>
+                  <ReceiptPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/statements"
+              element={
+                <ProtectedRoute>
+                  <StatementsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/notifications"
+              element={
+                <ProtectedRoute>
+                  <NotificationsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/settings/profile"
+              element={
+                <ProtectedRoute>
+                  <ProfileSettingsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </PaySplitAuthProvider>
+    </QueryClientProvider>
+  );
+}
