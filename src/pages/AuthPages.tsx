@@ -7,6 +7,7 @@ import { SignIn, SignUp } from '@clerk/clerk-react';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { nairaStringToKobo } from '../lib/format.ts';
+import { ThemeToggle } from '../components/ThemeToggle.tsx';
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid email address'),
@@ -33,8 +34,11 @@ export function LoginPage() {
 
   if (config?.authMode === 'clerk') {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-6">
-        <Link to="/" className="mb-6 text-2xl font-bold text-[#0F172A]">PaySplit</Link>
+      <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col items-center justify-center p-6">
+        <div className="mb-6 flex items-center gap-4">
+          <Link to="/" className="text-2xl font-bold text-[#0F172A]">PaySplit</Link>
+          <ThemeToggle compact />
+        </div>
         <SignIn routing="path" path="/login" fallbackRedirectUrl="/dashboard" />
       </div>
     );
@@ -51,11 +55,14 @@ export function LoginPage() {
   });
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
       <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8">
-        <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
-          PaySplit
-        </Link>
+        <div className="flex items-center justify-between gap-2">
+          <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
+            PaySplit
+          </Link>
+          <ThemeToggle compact />
+        </div>
         <h1 className="mt-4 text-2xl font-bold text-slate-900">Sign in to your account</h1>
         <p className="mt-1 text-sm text-slate-600">
           Access your salary collection account, allocation rules, and ledger history.
@@ -138,8 +145,11 @@ export function RegisterPage() {
 
   if (config?.authMode === 'clerk') {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-6">
-        <Link to="/" className="mb-6 text-2xl font-bold text-[#0F172A]">PaySplit</Link>
+      <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col items-center justify-center p-6">
+        <div className="mb-6 flex items-center gap-4">
+          <Link to="/" className="text-2xl font-bold text-[#0F172A]">PaySplit</Link>
+          <ThemeToggle compact />
+        </div>
         <SignUp routing="path" path="/register" fallbackRedirectUrl="/onboarding" />
       </div>
     );
@@ -156,11 +166,14 @@ export function RegisterPage() {
   });
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
       <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8">
-        <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
-          PaySplit
-        </Link>
+        <div className="flex items-center justify-between gap-2">
+          <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
+            PaySplit
+          </Link>
+          <ThemeToggle compact />
+        </div>
         <h1 className="mt-4 text-2xl font-bold text-slate-900">Create your PaySplit account</h1>
         <p className="mt-1 text-sm text-slate-600">
           Set up your collection account and automated salary rules in minutes.
@@ -386,9 +399,12 @@ export function OnboardingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
       <div className="max-w-xl w-full bg-white border border-slate-200 rounded-xl p-8">
-        <div className="text-xs font-medium text-[#0D7A5F]">Step 1 of 3 · Account Setup</div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs font-medium text-[#0D7A5F]">Step 1 of 3 · Account Setup</div>
+          <ThemeToggle compact />
+        </div>
         <h1 className="mt-2 text-2xl font-bold text-slate-900">Verify email & configure salary schedule</h1>
         <p className="mt-1 text-sm text-slate-600">
           Confirm your email address and tell PaySplit your expected payday so we can project upcoming cycles.
@@ -547,11 +563,14 @@ export function ForgotPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
       <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8">
-        <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
-          PaySplit
-        </Link>
+        <div className="flex items-center justify-between gap-2">
+          <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
+            PaySplit
+          </Link>
+          <ThemeToggle compact />
+        </div>
         <h1 className="mt-4 text-2xl font-bold text-slate-900">Reset your password</h1>
         <p className="mt-1 text-sm text-slate-600">
           Enter your account email address to receive a single-use password reset code.
@@ -648,11 +667,14 @@ export function ResetPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
       <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8">
-        <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
-          PaySplit
-        </Link>
+        <div className="flex items-center justify-between gap-2">
+          <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
+            PaySplit
+          </Link>
+          <ThemeToggle compact />
+        </div>
         <h1 className="mt-4 text-2xl font-bold text-slate-900">Set new password</h1>
         <p className="mt-1 text-sm text-slate-600">
           Enter your email, reset code, and a new password (minimum 8 characters).

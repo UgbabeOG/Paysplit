@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PaySplitAuthProvider, usePaySplitAuth } from './lib/authContext.tsx';
+import { ThemeProvider } from './lib/themeContext.tsx';
 import { LandingPage } from './pages/LandingPage.tsx';
 import {
   ForgotPasswordPage,
@@ -42,7 +43,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isLoading, isAuthenticated } = usePaySplitAuth();
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] text-sm text-slate-500">
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-app)] text-sm text-[var(--text-muted)]">
         Verifying session...
       </div>
     );
@@ -55,10 +56,11 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <PaySplitAuthProvider>
-        <BrowserRouter>
-          <Routes>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <PaySplitAuthProvider>
+          <BrowserRouter>
+            <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/login/*" element={<LoginPage />} />
             <Route path="/register/*" element={<RegisterPage />} />
@@ -195,9 +197,10 @@ export default function App() {
               }
             />
             <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </BrowserRouter>
-      </PaySplitAuthProvider>
-    </QueryClientProvider>
+            </Routes>
+          </BrowserRouter>
+        </PaySplitAuthProvider>
+      </QueryClientProvider>
+    </ThemeProvider>
   );
 }

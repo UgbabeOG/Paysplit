@@ -2,12 +2,13 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, ShieldCheck, Landmark, Split, BookOpenCheck } from 'lucide-react';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
+import { ThemeToggle } from '../components/ThemeToggle.tsx';
 
 export function LandingPage() {
   const { isAuthenticated } = usePaySplitAuth();
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col">
       {/* 3-Zone Top Bar Contract */}
       <header className="bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
@@ -30,7 +31,8 @@ export function LandingPage() {
             </Link>
           </nav>
 
-          <div className="shrink-0">
+          <div className="shrink-0 flex items-center gap-2.5">
+            <ThemeToggle />
             <Link
               to={isAuthenticated ? '/dashboard' : '/register'}
               className="px-4 py-2 text-sm font-medium text-white bg-[#0D7A5F] hover:bg-[#095C47] rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-2"

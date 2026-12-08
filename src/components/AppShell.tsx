@@ -17,6 +17,7 @@ import {
   Landmark,
 } from 'lucide-react';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
+import { ThemeToggle } from './ThemeToggle.tsx';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -53,7 +54,7 @@ export function AppShell({
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 no-print">
         <div className="h-16 px-6 flex items-center border-b border-slate-200">
@@ -173,7 +174,10 @@ export function AppShell({
               <h1 className="text-lg font-semibold text-slate-900 truncate">{title}</h1>
             </div>
           </div>
-          {action && <div className="shrink-0 flex items-center gap-3">{action}</div>}
+          <div className="shrink-0 flex items-center gap-2.5">
+            <ThemeToggle compact />
+            {action}
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">{children}</main>
