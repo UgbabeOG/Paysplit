@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	userstore "github.com/UgbabeOG/Paysplit/backend/internal/users"
 )
 
 type userIDContextKey struct{}
@@ -44,8 +47,36 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			claims.Subject,
 		).Scan(&userID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "User profile is not available"})
-			return
+			if s.clerkDirectory == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "User provisioning is not configured"})
+				return
+			}
+			clerkUser, lookupErr := s.clerkDirectory.GetUser(r.Context(), claims.Subject)
+			if lookupErr != nil {
+				s.logger.Error("clerk_user_lookup_failed", "error", lookupErr)
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Unable to initialize user profile"})
+				return
+			}
+			if clerkUser.ID != claims.Subject {
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Unable to initialize user profile"})
+				return
+			}
+			userID, err = userstore.ProvisionClerkUser(r.Context(), s.database, clerkUser)
+			if err != nil {
+				if errors.Is(err, userstore.ErrAuthProviderCollision) {
+					writeJSON(w, http.StatusConflict, map[string]string{"error": "The Clerk account conflicts with an existing user"})
+					return
+				}
+				var databaseError *pgconn.PgError
+				if errors.As(err, &databaseError) && databaseError.Code == "23505" {
+					writeJSON(w, http.StatusConflict, map[string]string{"error": "The Clerk account conflicts with an existing user"})
+					return
+				}
+				s.logger.Error("clerk_user_provision_failed", "error", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to initialize user profile"})
+				return
+			}
+			err = nil
 		}
 		if err != nil {
 			s.logger.Error("authenticated_user_lookup_failed", "error", err)

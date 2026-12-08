@@ -9,26 +9,55 @@ import (
 	"time"
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
+	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/dojah"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Server struct {
-	database *pgxpool.Pool
-	origin   string
-	logger   *slog.Logger
-	auth     *auth.Verifier
-	clerkKey string
+	database       *pgxpool.Pool
+	origin         string
+	logger         *slog.Logger
+	auth           *auth.Verifier
+	clerkDirectory auth.UserDirectory
+	paystack       bankProvider
+	dojah          kycProvider
+	kycSecrets     kystore.Secrets
+	kycSecretsOK   bool
+	clerkKey       string
+}
+
+type bankProvider interface {
+	ListBanks(context.Context) ([]paystack.Bank, error)
+	ResolveBankAccount(context.Context, string, string) (paystack.ResolvedAccount, error)
+	VerifyWebhookSignature([]byte, string) bool
+	VerifyIncomingPayment(context.Context, string) (paystack.VerifiedIncomingPayment, error)
+}
+
+type kycProvider interface {
+	VerifyNinWithSelfie(context.Context, string, string, float64) (dojah.NinSelfieResult, error)
+	VerifyBVN(context.Context, string, string, string, string) (dojah.BvnResult, error)
+	VerifyBVNWithSelfie(context.Context, string, string, float64) (dojah.BvnSelfieResult, error)
 }
 
 func New(database *pgxpool.Pool, origin string, logger *slog.Logger) *Server {
 	return &Server{database: database, origin: origin, logger: logger}
 }
 
-func NewWithAuth(database *pgxpool.Pool, origin string, logger *slog.Logger, verifier *auth.Verifier, clerkPublishableKey string) *Server {
+func NewWithAuth(database *pgxpool.Pool, origin string, logger *slog.Logger, verifier *auth.Verifier, clerkPublishableKey string, clerkDirectory auth.UserDirectory, paystackClient bankProvider) *Server {
 	server := New(database, origin, logger)
 	server.auth = verifier
 	server.clerkKey = clerkPublishableKey
+	server.clerkDirectory = clerkDirectory
+	server.paystack = paystackClient
 	return server
+}
+
+func (s *Server) ConfigureKYC(provider kycProvider, secrets kystore.Secrets) {
+	s.dojah = provider
+	s.kycSecrets = secrets
+	s.kycSecretsOK = secrets.Configured()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -38,11 +67,24 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /ready", s.ready)
 	mux.HandleFunc("GET /api/v1/auth/config", s.authConfiguration)
+	mux.HandleFunc("POST /api/v1/webhooks/payments", s.paystackWebhook)
+	mux.HandleFunc("GET /api/v1/banks", s.requireAuth(s.listBanks))
+	mux.HandleFunc("GET /api/v1/kyc/status", s.requireAuth(s.getKYCStatus))
+	mux.HandleFunc("POST /api/v1/kyc/initiate", s.requireAuth(s.initiateKYC))
+	mux.HandleFunc("POST /api/v1/kyc/callback", s.requireAuth(s.callbackKYC))
+	mux.HandleFunc("GET /api/v1/beneficiaries", s.requireAuth(s.listBeneficiaries))
+	mux.HandleFunc("POST /api/v1/beneficiaries/resolve", s.requireAuth(s.resolveBeneficiaryAccount))
+	mux.HandleFunc("POST /api/v1/beneficiaries", s.requireAuth(s.createBeneficiary))
+	mux.HandleFunc("PUT /api/v1/beneficiaries/{id}", s.requireAuth(s.updateBeneficiary))
+	mux.HandleFunc("DELETE /api/v1/beneficiaries/{id}", s.requireAuth(s.deleteBeneficiary))
 	mux.HandleFunc("GET /api/v1/me", s.requireAuth(s.getProfile))
 	mux.HandleFunc("PUT /api/v1/me", s.requireAuth(s.updateProfile))
 	mux.HandleFunc("GET /api/v1/salary-profile", s.requireAuth(s.getSalaryProfile))
 	mux.HandleFunc("PUT /api/v1/salary-profile", s.requireAuth(s.updateSalaryProfile))
 	mux.HandleFunc("GET /api/v1/rules", s.requireAuth(s.listRules))
+	mux.HandleFunc("POST /api/v1/rules", s.requireAuth(s.createRule))
+	mux.HandleFunc("PUT /api/v1/rules/{id}", s.requireAuth(s.updateRule))
+	mux.HandleFunc("DELETE /api/v1/rules/{id}", s.requireAuth(s.deleteRule))
 	mux.HandleFunc("POST /api/v1/allocations/preview", s.requireAuth(s.previewAllocations))
 	return s.securityHeaders(s.cors(s.requestLog(mux)))
 }
@@ -58,7 +100,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
-	if s.auth == nil || s.clerkKey == "" {
+	if s.auth == nil || s.clerkKey == "" || s.clerkDirectory == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Clerk authentication is not configured"})
 		return
 	}

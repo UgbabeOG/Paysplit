@@ -16,6 +16,9 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/config"
 	"github.com/UgbabeOG/Paysplit/backend/internal/database"
 	"github.com/UgbabeOG/Paysplit/backend/internal/httpapi"
+	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/dojah"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 )
 
 func main() {
@@ -57,7 +60,38 @@ func run() error {
 			return fmt.Errorf("configure Clerk authentication: %w", err)
 		}
 	}
-	handler := httpapi.NewWithAuth(pool, cfg.CORSOrigin, logger, verifier, cfg.ClerkPublishableKey).Handler()
+	var clerkDirectory auth.UserDirectory
+	if cfg.ClerkSecretKey != "" {
+		clerkDirectory, err = auth.NewClerkClient(cfg.ClerkSecretKey)
+		if err != nil {
+			return fmt.Errorf("configure Clerk user directory: %w", err)
+		}
+	}
+	var paystackClient *paystack.Client
+	if cfg.PaystackKey != "" {
+		paystackClient, err = paystack.NewClient(cfg.PaystackKey)
+		if err != nil {
+			return fmt.Errorf("configure Paystack integration: %w", err)
+		}
+	}
+	var dojahClient *dojah.Client
+	if cfg.DojahAppID != "" || cfg.DojahSecretKey != "" {
+		dojahClient, err = dojah.NewClient(cfg.DojahAppID, cfg.DojahSecretKey, cfg.DojahBaseURL)
+		if err != nil {
+			return fmt.Errorf("configure Dojah KYC: %w", err)
+		}
+	}
+	serverAPI := httpapi.NewWithAuth(pool, cfg.CORSOrigin, logger, verifier, cfg.ClerkPublishableKey, clerkDirectory, paystackClient)
+	if cfg.KYCEncryptionKey != "" || cfg.KYCHMACKey != "" {
+		secrets, err := kystore.NewSecrets(cfg.KYCEncryptionKey, cfg.KYCHMACKey)
+		if err != nil {
+			return fmt.Errorf("configure KYC encryption: %w", err)
+		}
+		serverAPI.ConfigureKYC(dojahClient, secrets)
+	} else {
+		serverAPI.ConfigureKYC(dojahClient, kystore.Secrets{})
+	}
+	handler := serverAPI.Handler()
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           handler,

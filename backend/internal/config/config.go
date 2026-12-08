@@ -14,6 +14,7 @@ type Config struct {
 	AppEnv              string
 	Port                string
 	DatabaseURL         string
+	ClerkSecretKey      string
 	CORSOrigin          string
 	ClerkIssuer         string
 	ClerkJWKSURL        string
@@ -22,6 +23,7 @@ type Config struct {
 	DojahAppID          string
 	DojahSecretKey      string
 	DojahWebhookSecret  string
+	DojahBaseURL        string
 	PaystackKey         string
 	KYCEncryptionKey    string
 	KYCHMACKey          string
@@ -34,6 +36,7 @@ func Load() (Config, error) {
 		AppEnv:              value("APP_ENV", "development"),
 		Port:                value("PORT", "8080"),
 		DatabaseURL:         strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		ClerkSecretKey:      strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")),
 		CORSOrigin:          value("CORS_ORIGIN", "http://localhost:3000"),
 		ClerkIssuer:         strings.TrimSpace(os.Getenv("CLERK_ISSUER")),
 		ClerkJWKSURL:        strings.TrimSpace(os.Getenv("CLERK_JWKS_URL")),
@@ -42,6 +45,7 @@ func Load() (Config, error) {
 		DojahAppID:          strings.TrimSpace(os.Getenv("DOJAH_APP_ID")),
 		DojahSecretKey:      strings.TrimSpace(os.Getenv("DOJAH_SECRET_KEY")),
 		DojahWebhookSecret:  strings.TrimSpace(os.Getenv("DOJAH_WEBHOOK_SECRET")),
+		DojahBaseURL:        value("DOJAH_BASE_URL", "https://sandbox.dojah.io"),
 		PaystackKey:         strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY")),
 		KYCEncryptionKey:    strings.TrimSpace(os.Getenv("KYC_ENCRYPTION_KEY")),
 		KYCHMACKey:          strings.TrimSpace(os.Getenv("KYC_HMAC_KEY")),
@@ -82,6 +86,7 @@ func Load() (Config, error) {
 		required := map[string]string{
 			"CLERK_ISSUER":               cfg.ClerkIssuer,
 			"CLERK_JWKS_URL":             cfg.ClerkJWKSURL,
+			"CLERK_SECRET_KEY":           cfg.ClerkSecretKey,
 			"VITE_CLERK_PUBLISHABLE_KEY": cfg.ClerkPublishableKey,
 			"DOJAH_APP_ID":               cfg.DojahAppID,
 			"DOJAH_SECRET_KEY":           cfg.DojahSecretKey,
@@ -109,6 +114,9 @@ func Load() (Config, error) {
 		}
 		if !isHTTPSURL(cfg.ClerkIssuer) || !isHTTPSURL(cfg.ClerkJWKSURL) {
 			return Config{}, fmt.Errorf("CLERK_ISSUER and CLERK_JWKS_URL must be HTTPS URLs in production")
+		}
+		if !isHTTPSURL(cfg.DojahBaseURL) {
+			return Config{}, fmt.Errorf("DOJAH_BASE_URL must be an HTTPS URL in production")
 		}
 		if key, ok := decodeKey(cfg.KYCEncryptionKey); !ok || len(key) != 32 {
 			return Config{}, fmt.Errorf("KYC_ENCRYPTION_KEY must be 32 bytes encoded as hex or base64")

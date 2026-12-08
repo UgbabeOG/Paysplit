@@ -21,6 +21,7 @@ func TestLoadProductionRejectsLivePaystackKey(t *testing.T) {
 	t.Setenv("CORS_ORIGIN", "https://app.example.test")
 	t.Setenv("CLERK_ISSUER", "https://accounts.example.test")
 	t.Setenv("CLERK_JWKS_URL", "https://accounts.example.test/.well-known/jwks.json")
+	t.Setenv("CLERK_SECRET_KEY", "sk_test_example")
 	t.Setenv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example")
 	t.Setenv("DOJAH_APP_ID", "sandbox-app")
 	t.Setenv("DOJAH_SECRET_KEY", "sandbox-secret")

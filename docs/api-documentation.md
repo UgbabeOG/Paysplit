@@ -6,13 +6,20 @@
 
 - `GET /health` — process liveness, returns `{"status":"ok"}`.
 - `GET /ready` — PostgreSQL readiness, returns `{"status":"ready"}` or `503`.
-- `GET /api/v1/auth/config` — exposes the Clerk publishable key only when Clerk verification is configured; reports provider capabilities as unavailable.
+- `GET /api/v1/auth/config` — exposes the Clerk publishable key only when JWT verification and the Clerk user directory are configured; reports unsupported provider capabilities as unavailable.
+- `GET /api/v1/banks` — authenticated Paystack test-mode bank directory; unavailable when test credentials are not configured.
+- `GET /api/v1/kyc/status`, `POST /api/v1/kyc/initiate`, `POST /api/v1/kyc/callback` — authenticated KYC status and submission. NIN/BVN values are encrypted at rest and exposed only in masked form. Provider-backed matches require explicit provider evidence and liveness; missing provider credentials store a pending/review-safe state. Callback status lookup is intentionally `501` until a supported Dojah endpoint is documented and verified.
+- `POST /api/v1/webhooks/payments` — public Paystack webhook with raw-body HMAC-SHA512 verification, durable event de-duplication, provider-side transaction verification, held salary recording, and transactionally balanced salary-inflow ledger entries. Live payout/transfer execution is not enabled.
+- `GET /api/v1/beneficiaries`, `POST /api/v1/beneficiaries`, `PUT /api/v1/beneficiaries/{id}`, `DELETE /api/v1/beneficiaries/{id}` — authenticated, ownership-scoped beneficiary operations. Creation and bank-detail changes require successful server-side Paystack NUBAN resolution; client-supplied bank/account names are not trusted. Deletion returns `409 DESTINATION_IN_USE` unless `?force=true` confirms removing linked rules.
+- `POST /api/v1/beneficiaries/resolve` — server-side account resolution from Paystack; requires test credentials.
 - `GET /api/v1/me`, `PUT /api/v1/me` — authenticated Clerk user profile read/update. User identity is resolved from the verified token and database mapping, never a request-supplied user ID.
 - `GET /api/v1/salary-profile`, `PUT /api/v1/salary-profile` — authenticated salary profile read/update with integer-kobo bounds.
-- `GET /api/v1/rules` — authenticated, ownership-scoped rule listing.
+- `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/{id}`, `DELETE /api/v1/rules/{id}` — authenticated, ownership-scoped rule listing and mutations. One rule per destination; priority is `1..10`; active percentage rules cannot exceed 100% combined.
 - `POST /api/v1/allocations/preview` — authenticated, server-calculated integer-kobo preview using stored rules.
 
-The Go API does not yet provision user records from Clerk. Protected routes return `404` for a valid Clerk subject without an existing `users.auth_provider_id` mapping, and return `503` when Clerk is not configured. Rule mutation and all payment, KYC, ledger, worker, and admin routes remain unimplemented in Go.
+On first authenticated API use, the Go API retrieves the Clerk user from Clerk's server API and transactionally provisions the internal user, KYC record, salary profile, savings wallet, and financial accounts. A subject already owned by a non-Clerk user is rejected. Clerk directory access requires `CLERK_SECRET_KEY`; valid authentication without the needed configuration fails closed.
+
+The Go API still lacks payment collection accounts, incoming payment/webhook handling, KYC, ledger orchestration, savings/wallet routes, transactions, receipts/statements, notifications, workers, and admin routes. Paystack's implemented Go surface is limited to the bank directory and account resolution. It does not establish dedicated-account or segregated-funds capability, and transfers are not enabled in Go.
 
 The remainder of this document is a migration inventory for the legacy API, not a claim of Go feature parity.
 
@@ -46,14 +53,14 @@ All authenticated user endpoints require `Authorization: Bearer <user_token>` an
 - `POST /api/v1/kyc/initiate` — Submit Nigeria KYC (`ngIdType: 'bvn' | 'nin' | 'both'`, `nin`, `bvn`, `dob`, `selfieBase64`) or International KYC (`country`, `documentType`, `documentNumber`, `dob`, `selfieBase64`)
 - `POST /api/v1/kyc/callback` — Refresh verification status from Dojah by `providerReference`
 
-## Beneficiaries, Internal Wallets & Allocation Rules
-- `GET /api/v1/banks` — Nigerian bank codes
-- `POST /api/v1/beneficiaries/resolve` — Resolve/verify 10-digit NUBAN account holder name via Paystack
-- `GET /api/v1/beneficiaries`, `POST /api/v1/beneficiaries`, `PUT /api/v1/beneficiaries/:id`, `DELETE /api/v1/beneficiaries/:id` — Includes `category`, `isVerified`, live Paystack NUBAN resolution, and `409 DESTINATION_IN_USE` deletion guard (pass `?force=true` to cascade-delete linked rules)
+## Legacy API migration inventory: Beneficiaries, Internal Wallets & Allocation Rules
+- Legacy `GET /api/v1/banks` — Nigerian bank codes
+- Legacy `POST /api/v1/beneficiaries/resolve` — Resolve/verify 10-digit NUBAN account holder name via Paystack
+- Legacy `GET /api/v1/beneficiaries`, `POST /api/v1/beneficiaries`, `PUT /api/v1/beneficiaries/:id`, `DELETE /api/v1/beneficiaries/:id` — Existing contract includes `category`, `isVerified`, NUBAN resolution, and a linked-rule delete guard.
 - `GET /api/v1/wallets`, `POST /api/v1/wallets`, `PUT /api/v1/wallets/:id`, `DELETE /api/v1/wallets/:id` — Multi-wallet vaults with `category`, optional `targetKobo`, `409 WALLET_HAS_BALANCE`, and `409 DESTINATION_IN_USE` guards
 - `POST /api/v1/wallets/:id/withdraw` — Move eligible funds back to salary collection account (strictly requires `kycStatus === 'verified'`)
 - `GET /api/v1/savings`, `PUT /api/v1/savings`, `GET /api/v1/savings/transactions` — Backwards-compatible wallet endpoints
-- `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/:id`, `DELETE /api/v1/rules/:id` — Enforces max 1 split rule per destination (`409 RULE_EXISTS_FOR_DESTINATION` with `existingRuleId`), priority `1..10`, and active percentage cap `<= 100%`
+- Legacy `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/:id`, `DELETE /api/v1/rules/:id` — Existing contract enforces max 1 split rule per destination, priority `1..10`, and active percentage cap `<= 100%`.
 - `POST /api/v1/allocations/preview` — Server-side integer-kobo preview returning `items`, `skippedItems` (`skipped_insufficient_funds`), and `remainingBalanceKobo`
 
 ## Salary Cycles, Transactions, Receipts & Statements

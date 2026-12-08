@@ -12,6 +12,8 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/mail"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +24,112 @@ const maxTokenSize = 16 * 1024
 type Claims struct {
 	Subject string
 	Email   string
+}
+
+type ClerkUser struct {
+	ID            string
+	Email         string
+	EmailVerified bool
+	FirstName     string
+	LastName      string
+	Phone         string
+}
+
+type UserDirectory interface {
+	GetUser(context.Context, string) (ClerkUser, error)
+}
+
+type ClerkClient struct {
+	secretKey string
+	baseURL   string
+	client    *http.Client
+}
+
+func NewClerkClient(secretKey string) (*ClerkClient, error) {
+	secretKey = strings.TrimSpace(secretKey)
+	if secretKey == "" {
+		return nil, errors.New("Clerk secret key is required")
+	}
+	return &ClerkClient{
+		secretKey: secretKey,
+		baseURL:   "https://api.clerk.com/v1",
+		client:    &http.Client{Timeout: 5 * time.Second},
+	}, nil
+}
+
+func (c *ClerkClient) GetUser(ctx context.Context, subject string) (ClerkUser, error) {
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		c.baseURL+"/users/"+url.PathEscape(subject),
+		nil,
+	)
+	if err != nil {
+		return ClerkUser{}, fmt.Errorf("create Clerk user request: %w", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+c.secretKey)
+	request.Header.Set("Accept", "application/json")
+	response, err := c.client.Do(request)
+	if err != nil {
+		return ClerkUser{}, fmt.Errorf("request Clerk user: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return ClerkUser{}, fmt.Errorf("Clerk user lookup returned status %d", response.StatusCode)
+	}
+
+	var payload struct {
+		ID                    string `json:"id"`
+		FirstName             string `json:"first_name"`
+		LastName              string `json:"last_name"`
+		PrimaryEmailAddressID string `json:"primary_email_address_id"`
+		PrimaryPhoneNumberID  string `json:"primary_phone_number_id"`
+		EmailAddresses        []struct {
+			ID           string `json:"id"`
+			EmailAddress string `json:"email_address"`
+			Verification struct {
+				Status string `json:"status"`
+			} `json:"verification"`
+		} `json:"email_addresses"`
+		PhoneNumbers []struct {
+			ID          string `json:"id"`
+			PhoneNumber string `json:"phone_number"`
+		} `json:"phone_numbers"`
+	}
+	decoder := json.NewDecoder(io.LimitReader(response.Body, 1<<20))
+	if err := decoder.Decode(&payload); err != nil {
+		return ClerkUser{}, fmt.Errorf("decode Clerk user response: %w", err)
+	}
+	if payload.ID != subject {
+		return ClerkUser{}, errors.New("Clerk user response subject mismatch")
+	}
+
+	var user ClerkUser
+	user.ID = payload.ID
+	user.FirstName = strings.TrimSpace(payload.FirstName)
+	user.LastName = strings.TrimSpace(payload.LastName)
+	for _, address := range payload.EmailAddresses {
+		if address.ID != payload.PrimaryEmailAddressID {
+			continue
+		}
+		parsed, err := mail.ParseAddress(address.EmailAddress)
+		if err != nil || !strings.EqualFold(parsed.Address, address.EmailAddress) {
+			return ClerkUser{}, errors.New("Clerk primary email address is invalid")
+		}
+		user.Email = strings.ToLower(parsed.Address)
+		user.EmailVerified = address.Verification.Status == "verified"
+		break
+	}
+	if user.Email == "" {
+		return ClerkUser{}, errors.New("Clerk user has no primary email address")
+	}
+	for _, phone := range payload.PhoneNumbers {
+		if phone.ID == payload.PrimaryPhoneNumberID {
+			user.Phone = strings.TrimSpace(phone.PhoneNumber)
+			break
+		}
+	}
+	return user, nil
 }
 
 type Verifier struct {

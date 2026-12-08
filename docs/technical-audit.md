@@ -24,7 +24,7 @@ Audit of the checked-out `main` branch and repository state during the Go migrat
 | Transfer timeout was treated as failure | Legacy transfer service retains the reference and tracks uncertain state instead of blindly retrying. | Improved but needs broader state-machine/integration tests |
 | Background jobs could be claimed concurrently or stranded | Legacy worker now atomically claims jobs, uses leases, and retries with a bound. | Improved but needs PostgreSQL crash-recovery tests |
 | Paystack transfers draw from provider `balance` | That does not prove user-level segregation. Paystack official docs were inaccessible (403); do not infer per-user custody or production settlement behavior. | Blocking financial/provider risk; live disbursement must remain disabled |
-| Go API feature parity | Go now verifies Clerk JWTs and exposes profile/salary profile endpoints, ownership-scoped rule listing, and allocation previews in addition to health/readiness. | Not complete; Express remains the feature API |
+| Go API feature parity | Go now verifies Clerk JWTs, provisions Clerk users, and exposes profile/salary profile, beneficiary CRUD, allocation-rule CRUD, and allocation previews in addition to health/readiness. PostgreSQL integration tests cover provisioning, ownership, rule limits, and guarded deletion. | Not complete; KYC, payment collection, ledger, jobs, other APIs, and frontend cutover remain |
 | Deployment and production operation | No provider credentials or deployment account access was available; no live deployment was performed. | Blocked |
 
 ## Secret / PII review

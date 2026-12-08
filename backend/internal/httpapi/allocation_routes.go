@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/allocations"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -24,7 +26,25 @@ type allocationRuleResponse struct {
 }
 
 func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.database.Query(r.Context(), `
+	result, err := s.loadRules(r.Context(), requestUserID(r))
+	if err != nil {
+		s.logger.Error("allocation_rules_read_failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to load allocation rules"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": result})
+}
+
+func (s *Server) loadRules(ctx context.Context, userID string) ([]allocationRuleResponse, error) {
+	return loadRulesFrom(ctx, s.database, userID)
+}
+
+type allocationRuleQueryer interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func loadRulesFrom(ctx context.Context, queryer allocationRuleQueryer, userID string) ([]allocationRuleResponse, error) {
+	rows, err := queryer.Query(ctx, `
 		SELECT ar.id::text, ar.name, ar.destination_type,
 		       ar.beneficiary_id::text, ar.savings_wallet_id::text,
 		       COALESCE(b.name, sw.name, 'Inactive destination'),
@@ -37,12 +57,10 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN savings_wallets sw ON sw.id = ar.savings_wallet_id AND sw.user_id = ar.user_id
 		WHERE u.id = $1
 		ORDER BY ar.priority ASC, ar.created_at ASC, ar.id ASC`,
-		requestUserID(r),
+		userID,
 	)
 	if err != nil {
-		s.logger.Error("allocation_rules_read_failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to load allocation rules"})
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	result := make([]allocationRuleResponse, 0)
@@ -56,9 +74,7 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 			&rule.DestinationLabel, &rule.RuleType, &fixedAmount, &percentage,
 			&rule.Priority, &rule.IsActive, &rule.CreatedAt, &rule.DestinationActive,
 		); err != nil {
-			s.logger.Error("allocation_rule_decode_failed", "error", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to load allocation rules"})
-			return
+			return nil, err
 		}
 		if beneficiaryID.Valid {
 			value := beneficiaryID.String
@@ -79,11 +95,9 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 		result = append(result, rule)
 	}
 	if err := rows.Err(); err != nil {
-		s.logger.Error("allocation_rules_iterate_failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to load allocation rules"})
-		return
+		return nil, err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rules": result})
+	return result, nil
 }
 
 type allocationPreviewRequest struct {
