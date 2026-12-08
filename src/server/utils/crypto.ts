@@ -3,14 +3,39 @@ import crypto from 'node:crypto';
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const EPHEMERAL_KYC_KEY = crypto.randomBytes(32);
 
+function isProductionEnv(): boolean {
+  return process.env.NODE_ENV === 'production';
+}
+
+export function assertProductionSecrets(): void {
+  if (!isProductionEnv()) return;
+  const sessionSecret = process.env.SESSION_SECRET?.trim();
+  if (!sessionSecret || sessionSecret.length < 32) {
+    throw new Error('FATAL: SESSION_SECRET must be set (>= 32 chars) in production.');
+  }
+  const kycKey = process.env.KYC_ENCRYPTION_KEY?.trim();
+  if (!kycKey || kycKey.length < 32) {
+    throw new Error('FATAL: KYC_ENCRYPTION_KEY must be configured (>= 32 chars or 64-hex / base64 32 bytes) in production.');
+  }
+}
+
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+  if (configured && configured.length >= 16) {
+    return configured;
+  }
+  if (isProductionEnv()) {
+    throw new Error('SESSION_SECRET is missing or too short in production.');
+  }
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 function getKycEncryptionKey(): Buffer {
   const raw = process.env.KYC_ENCRYPTION_KEY?.trim();
   if (!raw) {
+    if (isProductionEnv()) {
+      throw new Error('KYC_ENCRYPTION_KEY is missing in production.');
+    }
     return EPHEMERAL_KYC_KEY;
   }
   if (/^[0-9a-fA-F]{64}$/.test(raw)) {
@@ -58,6 +83,7 @@ export function hashKycValue(plaintext: string): string {
 
 export function maskIdentityNumber(value: string): string {
   const clean = value.replace(/\s+/g, '');
+  if (!clean) return '';
   if (clean.length <= 4) {
     return '*'.repeat(clean.length);
   }
@@ -87,15 +113,27 @@ export function verifyPassword(password: string, storedHash: string): Promise<bo
   });
 }
 
+export function generateVerificationCode(): string {
+  return String(crypto.randomInt(100_000, 1_000_000));
+}
+
+export function generateResetToken(): string {
+  return crypto.randomBytes(24).toString('hex');
+}
+
 export interface SessionTokenPayload {
   sub: string;
   email: string;
+  role?: 'user' | 'admin';
+  tokenVersion?: number;
   exp: number;
 }
 
 export function signLocalToken(payload: Omit<SessionTokenPayload, 'exp'>, ttlSeconds = 60 * 60 * 24): string {
   const fullPayload: SessionTokenPayload = {
     ...payload,
+    role: payload.role ?? 'user',
+    tokenVersion: payload.tokenVersion ?? 1,
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');

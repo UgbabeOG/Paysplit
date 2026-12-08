@@ -11,8 +11,11 @@ export type LedgerTxType =
   | 'salary_inflow'
   | 'allocation_reserve'
   | 'savings_allocation'
+  | 'wallet_withdrawal'
   | 'beneficiary_disbursement'
-  | 'reversal';
+  | 'reversal'
+  | 'fee'
+  | 'refund';
 
 export interface LedgerEntryInput {
   accountType: FinancialAccountType;
@@ -210,6 +213,12 @@ export async function reconcileUserBalances(
     [userId],
   );
 
+  const walletSumRes = await client.query<{ total_wallet_kobo: string | number; wallet_count: string | number }>(
+    `SELECT COALESCE(SUM(balance_kobo), 0) AS total_wallet_kobo, COUNT(*) AS wallet_count
+     FROM savings_wallets WHERE user_id = $1`,
+    [userId],
+  );
+
   const ledgerBalances: Record<FinancialAccountType, number> = {
     collection: 0,
     savings: 0,
@@ -234,6 +243,12 @@ export async function reconcileUserBalances(
     if (Number(row.balance_kobo) !== ledgerBalances[row.account_type]) {
       projectionsMatchLedger = false;
     }
+  }
+
+  const walletCount = Number(walletSumRes.rows[0]?.wallet_count ?? 0);
+  const walletTotalKobo = Number(walletSumRes.rows[0]?.total_wallet_kobo ?? 0);
+  if (walletCount > 0 && walletTotalKobo !== ledgerBalances.savings) {
+    projectionsMatchLedger = false;
   }
 
   const leftSide =

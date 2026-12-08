@@ -25,14 +25,20 @@ class PgDatabase implements Database {
   private pool: Pool;
 
   constructor(connectionString: string) {
+    const isLocal = connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+    const caCert = process.env.DATABASE_SSL_CA?.trim();
+    const allowInsecure = process.env.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false';
     this.pool = new Pool({
       connectionString,
       max: 15,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
-      ssl: connectionString.includes('localhost') || connectionString.includes('127.0.0.1')
+      ssl: isLocal
         ? undefined
-        : { rejectUnauthorized: false },
+        : {
+            rejectUnauthorized: !allowInsecure,
+            ...(caCert ? { ca: caCert } : {}),
+          },
     });
   }
 

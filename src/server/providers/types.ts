@@ -13,12 +13,14 @@ export class ProviderCredentialsMissingError extends Error {
 export class ProviderApiError extends Error {
   public readonly provider: string;
   public readonly statusCode: number;
+  public readonly providerCode: string;
 
-  constructor(provider: string, statusCode: number, message: string) {
+  constructor(provider: string, statusCode: number, message: string, providerCode = 'PROVIDER_API_ERROR') {
     super(message);
     this.name = 'ProviderApiError';
     this.provider = provider;
     this.statusCode = statusCode;
+    this.providerCode = providerCode;
   }
 }
 
@@ -83,10 +85,17 @@ export interface BankOption {
   code: string;
 }
 
+export interface ResolvedBankAccount {
+  accountNumber: string;
+  accountName: string;
+  bankCode: string;
+}
+
 export interface PaymentProvider {
   readonly providerName: string;
   isConfigured(): boolean;
   listBanks(): Promise<BankOption[]>;
+  resolveBankAccount(accountNumber: string, bankCode: string): Promise<ResolvedBankAccount>;
   createDedicatedAccount(input: DedicatedAccountInput): Promise<DedicatedAccountResult>;
   requeryDedicatedAccount(accountNumber: string, bankSlug: string): Promise<void>;
   verifyIncomingPayment(reference: string): Promise<VerifiedIncomingPayment>;

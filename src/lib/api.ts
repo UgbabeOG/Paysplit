@@ -2,13 +2,21 @@ export class ApiError extends Error {
   public readonly status: number;
   public readonly code?: string;
   public readonly details?: unknown;
+  public readonly payload?: Record<string, unknown>;
 
-  constructor(status: number, message: string, code?: string, details?: unknown) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    details?: unknown,
+    payload?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.payload = payload;
   }
 }
 
@@ -49,8 +57,44 @@ export async function apiFetch<T>(
       typeof json.error === 'string' ? json.error : `Request failed (${res.status})`,
       typeof json.code === 'string' ? json.code : undefined,
       json.details,
+      json,
     );
   }
 
   return json as T;
 }
+
+export async function downloadWithAuth(
+  path: string,
+  filename: string,
+  token?: string | null,
+): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(path, { headers });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let msg = `Download failed (${res.status})`;
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        msg = text;
+      }
+    }
+    throw new ApiError(res.status, msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+

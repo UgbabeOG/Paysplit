@@ -12,6 +12,10 @@
 - [x] Implement Paystack payment provider interface, DVA, transfers, and HMAC-SHA512 webhook handler
 - [x] Implement Resend transactional email service and in-app notification centre
 - [x] Implement all REST API endpoints (`/api/v1/*`, `/health`, `/ready`)
-- [x] Build all 17 frontend pages and responsive layout
+- [x] Build all frontend pages and responsive layout
 - [x] Write and execute backend automated tests + frontend lint, typecheck, and build
 - [x] Write deployment config (`Dockerfile`, Vercel/Render/Neon guides) and complete documentation (`README.md`, `docs/*`)
+- [x] Add multi-wallets + wallet-to-salary-account withdrawal (`migrations/002_wallets_countries_admin.sql`)
+- [x] Enforce max 1 split rule per destination + priority-ordered insufficient-funds rule skipping
+- [x] Add country selection, 6-digit email verification, Nigeria & International KYC, and beneficiary NUBAN verification
+- [x] Build isolated Compliance Admin Portal (`/admin`) for KYC approvals, destination/split inspection, and sandbox test salary pay-ins

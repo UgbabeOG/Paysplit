@@ -10,6 +10,7 @@ export interface AllocationRuleInput {
   percentageBps: number | null;
   priority: number;
   isActive: boolean;
+  destinationActive?: boolean;
   createdAt: string;
 }
 
@@ -24,6 +25,8 @@ export interface ComputedAllocationItem {
   percentageBps: number | null;
   amountKobo: number;
   priority: number;
+  status: 'funded' | 'skipped_insufficient_funds';
+  skipReason?: string;
 }
 
 export interface AllocationPreviewResult {
@@ -33,31 +36,36 @@ export interface AllocationPreviewResult {
   totalPercentageBps: number;
   activeRuleCount: number;
   skippedInactiveCount: number;
+  skippedInsufficientFundsCount: number;
   roundingStrategy: 'floor_integer_kobo';
   isValid: boolean;
   validationErrors: string[];
   items: ComputedAllocationItem[];
+  skippedItems: ComputedAllocationItem[];
 }
 
 /**
  * Deterministic, integer-kobo salary allocation engine.
- * - Percentage rules use gross incoming salary in kobo and basis points (10000 bps = 100.00%).
- * - Rounding strategy: integer floor division `(grossSalaryKobo * percentageBps) / 10000`.
- *   Any sub-kobo remainder remains unallocated in `remainingBalanceKobo` so no kobo is ever lost or minted.
- * - Rule ordering: `priority ASC, createdAt ASC, id ASC`.
+ * - Evaluates active rules strictly in `priority ASC, createdAt ASC, id ASC` order.
+ * - Percentage rules compute `Math.floor((grossSalaryKobo * percentageBps) / 10000)`.
+ * - Predictable insufficient-funds handling: if a rule's amount exceeds the remaining
+ *   salary balance at its priority step, that rule is recorded in `skippedItems` with
+ *   `status: 'skipped_insufficient_funds'`, subsequent lower-priority fundable rules still
+ *   execute, and any unallocated remainder stays in `remainingBalanceKobo` (collection account).
  */
 export function calculateAllocations(
   grossSalaryKobo: number,
   rules: AllocationRuleInput[],
 ): AllocationPreviewResult {
   const validationErrors: string[] = [];
+  const validSalary = Number.isSafeInteger(grossSalaryKobo) && grossSalaryKobo > 0;
 
-  if (!Number.isSafeInteger(grossSalaryKobo) || grossSalaryKobo <= 0) {
+  if (!validSalary) {
     validationErrors.push('Incoming salary amount must be a positive integer in kobo.');
   }
 
   const activeRules = rules
-    .filter((r) => r.isActive)
+    .filter((r) => r.isActive && r.destinationActive !== false)
     .slice()
     .sort((a, b) => {
       if (a.priority !== b.priority) return a.priority - b.priority;
@@ -67,8 +75,10 @@ export function calculateAllocations(
 
   const skippedInactiveCount = rules.length - activeRules.length;
   const items: ComputedAllocationItem[] = [];
+  const skippedItems: ComputedAllocationItem[] = [];
   let totalAllocatedKobo = 0;
   let totalPercentageBps = 0;
+  let availableKobo = validSalary ? grossSalaryKobo : 0;
 
   for (const rule of activeRules) {
     if (rule.destinationType === 'beneficiary' && !rule.beneficiaryId) {
@@ -103,7 +113,7 @@ export function calculateAllocations(
         continue;
       }
       totalPercentageBps += rule.percentageBps;
-      if (Number.isSafeInteger(grossSalaryKobo) && grossSalaryKobo > 0) {
+      if (validSalary) {
         amountKobo = Math.floor((grossSalaryKobo * rule.percentageBps) / 10_000);
       }
     } else {
@@ -116,6 +126,25 @@ export function calculateAllocations(
       continue;
     }
 
+    if (validSalary && amountKobo > availableKobo) {
+      skippedItems.push({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        destinationType: rule.destinationType,
+        beneficiaryId: rule.beneficiaryId,
+        savingsWalletId: rule.savingsWalletId,
+        destinationLabel: rule.destinationLabel,
+        ruleType: rule.ruleType,
+        percentageBps: rule.percentageBps,
+        amountKobo,
+        priority: rule.priority,
+        status: 'skipped_insufficient_funds',
+        skipReason: `Required ${formatNgnFromKobo(amountKobo)} exceeds remaining ${formatNgnFromKobo(availableKobo)}.`,
+      });
+      continue;
+    }
+
+    availableKobo -= amountKobo;
     totalAllocatedKobo += amountKobo;
     items.push({
       ruleId: rule.id,
@@ -128,6 +157,7 @@ export function calculateAllocations(
       percentageBps: rule.percentageBps,
       amountKobo,
       priority: rule.priority,
+      status: 'funded',
     });
   }
 
@@ -137,16 +167,7 @@ export function calculateAllocations(
     );
   }
 
-  if (Number.isSafeInteger(grossSalaryKobo) && grossSalaryKobo > 0 && totalAllocatedKobo > grossSalaryKobo) {
-    validationErrors.push(
-      `Total allocations (${totalAllocatedKobo} kobo) exceed incoming salary (${grossSalaryKobo} kobo).`,
-    );
-  }
-
-  const remainingBalanceKobo =
-    Number.isSafeInteger(grossSalaryKobo) && grossSalaryKobo > 0
-      ? Math.max(0, grossSalaryKobo - totalAllocatedKobo)
-      : 0;
+  const remainingBalanceKobo = validSalary ? Math.max(0, grossSalaryKobo - totalAllocatedKobo) : 0;
 
   return {
     grossSalaryKobo: Math.max(0, grossSalaryKobo),
@@ -155,10 +176,12 @@ export function calculateAllocations(
     totalPercentageBps,
     activeRuleCount: activeRules.length,
     skippedInactiveCount,
+    skippedInsufficientFundsCount: skippedItems.length,
     roundingStrategy: 'floor_integer_kobo',
     isValid: validationErrors.length === 0,
     validationErrors,
     items,
+    skippedItems,
   };
 }
 

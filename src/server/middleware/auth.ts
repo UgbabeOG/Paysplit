@@ -64,6 +64,7 @@ export function createAuthMiddleware(db: Database) {
           const lastName = typeof claims.last_name === 'string' ? claims.last_name : '';
 
           userRow = await db.transaction(async (client) => {
+            const emailVerified = Boolean(claims.email_verified);
             const inserted = await client.query<{
               id: string;
               auth_provider: 'clerk' | 'local';
@@ -72,11 +73,11 @@ export function createAuthMiddleware(db: Database) {
               first_name: string;
               last_name: string;
             }>(
-              `INSERT INTO users (auth_provider, auth_provider_id, email, first_name, last_name)
-               VALUES ('clerk', $1, $2, $3, $4)
-               ON CONFLICT (auth_provider_id) DO UPDATE SET email = EXCLUDED.email
+              `INSERT INTO users (auth_provider, auth_provider_id, email, first_name, last_name, email_verified)
+               VALUES ('clerk', $1, $2, $3, $4, $5)
+               ON CONFLICT (auth_provider_id) DO UPDATE SET email = EXCLUDED.email, email_verified = EXCLUDED.email_verified
                RETURNING id, auth_provider, auth_provider_id, email, first_name, last_name`,
-              [clerkUserId, email.toLowerCase(), firstName, lastName],
+              [clerkUserId, email.toLowerCase(), firstName, lastName, emailVerified],
             );
             const uid = inserted.rows[0].id;
             await ensureUserFinancialAccounts(client, uid);
@@ -89,7 +90,8 @@ export function createAuthMiddleware(db: Database) {
               [uid],
             );
             await client.query(
-              `INSERT INTO savings_wallets (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`,
+              `INSERT INTO savings_wallets (user_id)
+               SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM savings_wallets WHERE user_id = $1)`,
               [uid],
             );
             return inserted;
@@ -110,7 +112,7 @@ export function createAuthMiddleware(db: Database) {
 
       // Local cryptographic Bearer token mode (when Clerk secret is not configured)
       const payload = verifyLocalToken(token);
-      if (!payload) {
+      if (!payload || payload.role === 'admin') {
         return res.status(401).json({ error: 'Invalid or expired session token' });
       }
 
@@ -121,8 +123,9 @@ export function createAuthMiddleware(db: Database) {
         email: string;
         first_name: string;
         last_name: string;
+        token_version: number;
       }>(
-        `SELECT id, auth_provider, auth_provider_id, email, first_name, last_name
+        `SELECT id, auth_provider, auth_provider_id, email, first_name, last_name, token_version
          FROM users WHERE id = $1`,
         [payload.sub],
       );
@@ -132,6 +135,10 @@ export function createAuthMiddleware(db: Database) {
       }
 
       const u = userRow.rows[0];
+      if ((payload.tokenVersion ?? 1) !== Number(u.token_version ?? 1)) {
+        return res.status(401).json({ error: 'Session has been revoked. Please sign in again.' });
+      }
+
       req.authUser = {
         id: u.id,
         authProvider: u.auth_provider,

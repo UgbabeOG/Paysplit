@@ -14,13 +14,13 @@ Salaried professionals often manually split monthly pay across family support, r
 
 ## Key Features
 
-1. **User Authentication & Profile Management**: Clerk JWT verification (`@clerk/backend` + `@clerk/clerk-react`) with an automatic cryptographic `scrypt` + HS256 Bearer session fallback when Clerk keys are not yet configured.
-2. **Nigerian KYC & Liveness Gate (Dojah Sandbox)**: BVN demographic validation, NIN + live WebRTC camera selfie verification, AES-256-GCM encryption at rest, masked UI/log display (`*******6789`), and strict backend disbursement blocking until status reaches `verified`.
-3. **Dedicated Collection Account (Paystack Test Mode)**: Assigns a dedicated NUBAN via Paystack (`preferred_bank: "test-bank"`), verifies inbound `charge.success` webhooks via HMAC-SHA512 + `GET /transaction/verify/:reference`.
-4. **Deterministic Integer-Kobo Allocation Engine**: Supports fixed NGN amounts and basis-point percentages (`bps`), priority ordering (`priority ASC`), active/inactive toggles, floor rounding (`Math.floor((gross * bps) / 10000)`), and exact remainder preservation.
-5. **Double-Entry Financial Ledger**: Immutable `ledger_transactions` and `ledger_entries` enforcing `SUM(debits) === SUM(credits)` inside PostgreSQL transactions across `collection`, `savings`, `allocation_clearing`, `external_disbursement`, and `external_funding` accounts.
-6. **Idempotent Execution & Safe Retries**: Deduplicated `webhook_events`, unique `salary_cycles` per provider reference, per-allocation `idempotency_key`, pre-retry `verifyTransfer` checks on timed-out transfers, and balanced reversal entries for failed legs.
-7. **Receipts, Statements & Notifications**: Printable transaction receipts, downloadable CSV statements with live reconciliation checks, in-app notification centre, and non-blocking Resend transactional emails.
+1. **User Authentication, Country & Email Verification**: Clerk JWT verification (`@clerk/backend` + `@clerk/clerk-react`) with an automatic cryptographic `scrypt` + HS256 Bearer session fallback, country/phone profile setup, and 6-digit email verification codes.
+2. **Nigeria & International KYC + Liveness Gate**: Nigerian NIN/BVN + live WebRTC selfie verification via Dojah Sandbox and International ID/passport + selfie submission, AES-256-GCM encryption at rest, masked UI/log display, and strict backend disbursement blocking until status reaches `verified`.
+3. **Dedicated Collection Account (Paystack Test Mode)**: Assigns a dedicated NUBAN via Paystack (`preferred_bank: "test-bank"`), verifies inbound `charge.success` webhooks (`channel === 'dedicated_nuban'`) via HMAC-SHA512 + `GET /transaction/verify/:reference`, and provides copyable employer payroll details.
+4. **Multi-Wallet Vaults & Verified Beneficiaries**: Create multiple internal wallets (with optional target amounts) and move eligible wallet funds back to the salary collection account; resolve and verify beneficiary NUBAN account names via Paystack; enforce a maximum of one split rule per destination (`409` + DB unique index).
+5. **Deterministic Integer-Kobo Allocation Engine**: Supports fixed NGN amounts and basis-point percentages (`bps`), priority ordering (`priority ASC`), floor rounding (`Math.floor((gross * bps) / 10000)`), priority-ordered insufficient-funds skipping (`skipped_insufficient_funds`) while keeping lower-priority fundable rules active, and exact unallocated remainder retention.
+6. **Double-Entry Financial Ledger & Idempotent Execution**: Immutable `ledger_transactions` and `ledger_entries` enforcing `SUM(debits) === SUM(credits)` inside PostgreSQL transactions, plus deduplicated `webhook_events`, per-allocation `idempotency_key`, manual `"Run Now"` execution without duplicates, and balanced reversal entries.
+7. **Receipts, Statements, Notifications & Compliance Admin Portal**: Printable receipts, downloadable CSV & printable PDF statements, in-app + Resend email alerts, and an isolated `/admin` portal for KYC approvals, destination/split inspection, and sandbox test salary pay-ins for verified users.
 
 ---
 

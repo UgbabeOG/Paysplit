@@ -168,11 +168,11 @@ export function LandingPage() {
                 <div className="flex items-center gap-3 text-[#0D7A5F]">
                   <ShieldCheck className="w-5 h-5" />
                   <h3 className="text-base font-semibold text-slate-900">
-                    02. Dojah NIN, BVN & Liveness Gate
+                    02. Nigeria & International KYC Gate
                   </h3>
                 </div>
                 <p className="mt-3 text-sm text-slate-600 leading-relaxed">
-                  Configure beneficiaries and rules immediately, but payouts stay strictly blocked on the backend until NIN, BVN, and camera liveness verification pass through the Dojah sandbox. Identity numbers are encrypted with AES-256-GCM at rest.
+                  Configure internal wallets, beneficiaries, and rules immediately, but payouts stay strictly blocked on the backend until Nigeria (NIN, BVN + liveness) or International (ID/passport + liveness) compliance passes. Identity numbers are encrypted with AES-256-GCM at rest.
                 </p>
               </div>
 
@@ -184,7 +184,7 @@ export function LandingPage() {
                   </h3>
                 </div>
                 <p className="mt-3 text-sm text-slate-600 leading-relaxed">
-                  Every inflow, clearing reservation, savings deposit, beneficiary disbursement, and reversal records balanced debit and credit entries in integer kobo inside PostgreSQL transactions. Historical entries are immutable.
+                  Every inflow, clearing reservation, internal wallet deposit, beneficiary disbursement, and reversal records balanced debit and credit entries in integer kobo inside PostgreSQL transactions. Historical entries are immutable.
                 </p>
               </div>
 
@@ -196,7 +196,7 @@ export function LandingPage() {
                   </h3>
                 </div>
                 <p className="mt-3 text-sm text-slate-600 leading-relaxed">
-                  Duplicate webhooks, process restarts, and repeated manual triggers never double-pay beneficiaries. Failed transfers can be safely retried without re-running completed legs or reversed back into your collection balance.
+                  Duplicate webhooks, process restarts, and repeated manual triggers never double-pay beneficiaries. Unfundable priority rules are skipped cleanly while unallocated funds remain safely in your salary account.
                 </p>
               </div>
             </div>
@@ -210,6 +210,7 @@ export function LandingPage() {
           <div className="flex items-center gap-6">
             <Link to="/login" className="hover:text-slate-900">Sign In</Link>
             <Link to="/register" className="hover:text-slate-900">Register</Link>
+            <Link to="/admin" className="hover:text-slate-900">Admin Portal</Link>
           </div>
         </div>
       </footer>

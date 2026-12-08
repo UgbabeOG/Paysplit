@@ -58,9 +58,9 @@ export function CyclesPage() {
       });
       await queryClient.invalidateQueries({ queryKey: ['salary-cycles'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      setActionMsg({ type: 'success', text: `Cycle processed: ${res.cycleStatus}` });
+      setActionMsg({ type: 'success', text: `Cycle execution status: ${res.cycleStatus}` });
     } catch (err) {
-      setActionMsg({ type: 'error', text: err instanceof Error ? err.message : 'Unable to process cycle' });
+      setActionMsg({ type: 'error', text: err instanceof Error ? err.message : 'Unable to run split' });
     } finally {
       setBusyId(null);
     }
@@ -85,7 +85,7 @@ export function CyclesPage() {
       {profileQuery.data && profileQuery.data.expectedSalaryKobo > 0 && (
         <div className="mb-6 bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <div className="text-xs text-slate-500">Upcoming Expected Salary Cycle</div>
+            <div className="text-xs text-slate-500">Upcoming Expected Salary Cycle (Informational Schedule)</div>
             <div className="mt-1 text-base font-semibold text-slate-900">
               {profileQuery.data.employerName || 'Primary Employer'} · {formatDateOnly(profileQuery.data.nextExpectedDate)}
             </div>
@@ -112,9 +112,15 @@ export function CyclesPage() {
 
         {cyclesQuery.isLoading && <LoadingRows count={4} />}
 
+        {cyclesQuery.error && (
+          <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-[#DC2626]" role="alert">
+            {cyclesQuery.error instanceof Error ? cyclesQuery.error.message : 'Unable to load salary cycles'}
+          </div>
+        )}
+
         {cyclesQuery.data && cyclesQuery.data.cycles.length === 0 && (
           <div className="py-12 text-center text-sm text-slate-500">
-            No salary credits have arrived yet. Once a verified Paystack deposit hits your collection account, the cycle appears here.
+            No salary credits have arrived yet. Once a verified deposit hits your dedicated collection account, the cycle appears here.
           </div>
         )}
 
@@ -165,7 +171,7 @@ export function CyclesPage() {
                           className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg inline-flex items-center gap-1"
                         >
                           {c.status === 'received' ? <Play className="w-3 h-3" /> : <RotateCcw className="w-3 h-3" />}
-                          {busyId === c.id ? 'Running...' : c.status === 'received' ? 'Trigger Split' : 'Retry Split'}
+                          {busyId === c.id ? 'Running...' : c.status === 'received' ? 'Run Now' : 'Retry Split'}
                         </button>
                       ) : (
                         <Link to={`/cycles/${c.id}`} className="text-xs font-medium text-[#0D7A5F] hover:underline">
@@ -206,6 +212,7 @@ export function CycleDetailPage() {
           amountKobo: number;
           priority: number;
           status: string;
+          skipReason?: string;
           paymentTransactionId: string | null;
           transferStatus: string | null;
           providerReference: string | null;
@@ -225,7 +232,7 @@ export function CycleDetailPage() {
       const token = await getAccessToken();
       await apiFetch(`/api/v1/salary-cycles/${id}/process`, { method: 'POST', token });
       await queryClient.invalidateQueries({ queryKey: ['salary-cycle', id] });
-      setMsg('Cycle execution triggered.');
+      setMsg('Cycle split executed safely without duplicating already completed allocations.');
     } catch (err) {
       setMsg(err instanceof Error ? err.message : 'Unable to run split');
     } finally {
@@ -245,12 +252,17 @@ export function CycleDetailPage() {
             onClick={handleRetry}
             className="px-4 py-2 text-xs font-semibold text-white bg-[#0D7A5F] rounded-lg"
           >
-            {busy ? 'Processing...' : 'Run / Retry Split'}
+            {busy ? 'Running...' : 'Run Now'}
           </button>
         ) : null
       }
     >
       {detailQuery.isLoading && <LoadingRows count={4} />}
+      {detailQuery.error && (
+        <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-[#DC2626]" role="alert">
+          {detailQuery.error instanceof Error ? detailQuery.error.message : 'Unable to load cycle breakdown'}
+        </div>
+      )}
       {msg && (
         <div className="mb-4 p-3 rounded-lg bg-slate-100 border border-slate-200 text-sm text-slate-800">{msg}</div>
       )}
@@ -270,7 +282,7 @@ export function CycleDetailPage() {
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Retained</div>
+              <div className="text-xs text-slate-500">Retained in Salary Account</div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums">
                 {formatNgn(detailQuery.data.cycle.remainingAmountKobo)}
               </div>
@@ -304,6 +316,12 @@ export function CycleDetailPage() {
                       <tr key={a.id}>
                         <td className="py-3 pr-3 font-medium text-slate-900">
                           P{a.priority} · {a.ruleName}
+                          {a.status === 'skipped_insufficient_funds' && (
+                            <div className="text-xs text-[#D97706] mt-0.5">
+                              {a.skipReason ||
+                                'Skipped due to insufficient remaining salary; unallocated funds remained in your salary collection account.'}
+                            </div>
+                          )}
                           {a.failureReason && (
                             <div className="text-xs text-[#DC2626] mt-0.5">{a.failureReason}</div>
                           )}

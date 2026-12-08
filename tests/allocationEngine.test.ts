@@ -75,14 +75,41 @@ test('floor rounding preserves exact kobo conservation without floating-point dr
   assert.equal(res.totalAllocatedKobo + res.remainingBalanceKobo, 10_001);
 });
 
-test('rejects allocations exceeding available salary', () => {
+test('skips unfundable rules in priority order and preserves remaining balance', () => {
   const res = calculateAllocations(10_000_000, [
-    makeRule({ id: 'r1', ruleType: 'fixed', fixedAmountKobo: 7_000_000, priority: 1 }),
-    makeRule({ id: 'r2', ruleType: 'fixed', fixedAmountKobo: 4_000_000, priority: 2 }),
+    makeRule({ id: 'r1', name: 'Rent', ruleType: 'fixed', fixedAmountKobo: 7_000_000, priority: 1 }),
+    makeRule({ id: 'r2', name: 'Vault', destinationType: 'savings', ruleType: 'fixed', fixedAmountKobo: 4_000_000, priority: 2 }),
   ]);
 
-  assert.equal(res.isValid, false);
-  assert.ok(res.validationErrors.some((e) => e.includes('exceed incoming salary')));
+  assert.equal(res.isValid, true);
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0].ruleId, 'r1');
+  assert.equal(res.skippedInsufficientFundsCount, 1);
+  assert.equal(res.skippedItems[0].ruleId, 'r2');
+  assert.equal(res.skippedItems[0].status, 'skipped_insufficient_funds');
+  assert.equal(res.totalAllocatedKobo, 7_000_000);
+  assert.equal(res.remainingBalanceKobo, 3_000_000);
+  assert.equal(res.totalAllocatedKobo + res.remainingBalanceKobo, 10_000_000);
+});
+
+test('continues evaluating lower-priority fundable rules after skipping an unfundable rule', () => {
+  const res = calculateAllocations(8_000_000, [
+    makeRule({ id: 'r1', name: 'P1 60k', ruleType: 'fixed', fixedAmountKobo: 6_000_000, priority: 1 }),
+    makeRule({ id: 'r2', name: 'P2 50k', ruleType: 'fixed', fixedAmountKobo: 5_000_000, priority: 2 }),
+    makeRule({ id: 'r3', name: 'P3 20k', destinationType: 'savings', ruleType: 'fixed', fixedAmountKobo: 2_000_000, priority: 3 }),
+  ]);
+
+  assert.equal(res.isValid, true);
+  assert.deepEqual(
+    res.items.map((i) => i.ruleId),
+    ['r1', 'r3'],
+  );
+  assert.deepEqual(
+    res.skippedItems.map((i) => i.ruleId),
+    ['r2'],
+  );
+  assert.equal(res.totalAllocatedKobo, 8_000_000);
+  assert.equal(res.remainingBalanceKobo, 0);
 });
 
 test('supports exact 100% allocation with zero remaining balance', () => {

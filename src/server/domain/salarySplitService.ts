@@ -18,17 +18,22 @@ import { logger } from '../utils/logger.ts';
 
 export class KycNotVerifiedError extends Error {
   public readonly kycStatus: string;
-  constructor(kycStatus: string) {
-    super(`Disbursement blocked: KYC verification is required (current status: ${kycStatus}).`);
+  constructor(kycStatus: string, message?: string) {
+    super(
+      message ||
+        `Financial action blocked: KYC verification is required (current status: ${kycStatus}).`,
+    );
     this.name = 'KycNotVerifiedError';
     this.kycStatus = kycStatus;
   }
 }
 
 export class DomainConflictError extends Error {
-  constructor(message: string) {
+  public readonly code: string;
+  constructor(message: string, code = 'CONFLICT') {
     super(message);
     this.name = 'DomainConflictError';
+    this.code = code;
   }
 }
 
@@ -53,6 +58,8 @@ export interface IncomingSalaryInput {
 }
 
 export class SalarySplitService {
+  private static readonly activeCycles = new Map<string, Promise<unknown>>();
+
   constructor(
     private readonly db: Database,
     private readonly paymentProvider: PaymentProvider,
@@ -167,8 +174,8 @@ export class SalarySplitService {
       }
 
       await client.query(
-        `INSERT INTO audit_logs (user_id, action, resource_type, resource_id, metadata)
-         VALUES ($1, 'salary_inflow_recorded', 'salary_cycle', $2, $3::jsonb)`,
+        `INSERT INTO audit_logs (user_id, actor_type, actor_email, action, resource_type, resource_id, metadata)
+         VALUES ($1, 'system', '', 'salary_inflow_recorded', 'salary_cycle', $2, $3::jsonb)`,
         [
           input.userId,
           newCycleId,
@@ -233,14 +240,18 @@ export class SalarySplitService {
       is_active: boolean;
       created_at: string;
       beneficiary_name: string | null;
+      beneficiary_active: boolean | null;
       savings_name: string | null;
+      wallet_status: string | null;
     }>(
       `SELECT
          ar.id, ar.name, ar.destination_type, ar.beneficiary_id, ar.savings_wallet_id,
          ar.rule_type, ar.fixed_amount_kobo, ar.percentage_bps, ar.priority, ar.is_active,
          ar.created_at::text AS created_at,
          b.name AS beneficiary_name,
-         sw.name AS savings_name
+         b.is_active AS beneficiary_active,
+         sw.name AS savings_name,
+         sw.status AS wallet_status
        FROM allocation_rules ar
        LEFT JOIN beneficiaries b ON b.id = ar.beneficiary_id
        LEFT JOIN savings_wallets sw ON sw.id = ar.savings_wallet_id
@@ -264,11 +275,42 @@ export class SalarySplitService {
       percentageBps: row.percentage_bps !== null ? Number(row.percentage_bps) : null,
       priority: Number(row.priority),
       isActive: Boolean(row.is_active),
+      destinationActive:
+        row.destination_type === 'savings'
+          ? row.wallet_status !== 'paused'
+          : row.beneficiary_active !== false,
       createdAt: row.created_at,
     }));
   }
 
   public async processSalaryCycle(
+    cycleId: string,
+    userId: string,
+    triggerSource: 'automatic' | 'manual' | 'retry',
+  ): Promise<{
+    cycleId: string;
+    cycleStatus: string;
+    alreadyCompleted: boolean;
+    allocatedKobo: number;
+    remainingKobo: number;
+    reconciliation: Awaited<ReturnType<typeof reconcileUserBalances>>;
+  }> {
+    // Serialize overlapping in-process triggers for the same salary cycle
+    const previous = SalarySplitService.activeCycles.get(cycleId);
+    const runTask = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(() =>
+      this.executeProcessSalaryCycle(cycleId, userId, triggerSource),
+    );
+    SalarySplitService.activeCycles.set(cycleId, runTask);
+    try {
+      return await runTask;
+    } finally {
+      if (SalarySplitService.activeCycles.get(cycleId) === runTask) {
+        SalarySplitService.activeCycles.delete(cycleId);
+      }
+    }
+  }
+
+  private async executeProcessSalaryCycle(
     cycleId: string,
     userId: string,
     triggerSource: 'automatic' | 'manual' | 'retry',
@@ -288,8 +330,8 @@ export class SalarySplitService {
     const kycStatus = kycRes.rows[0]?.status ?? 'unverified';
     if (kycStatus !== 'verified') {
       await this.db.query(
-        `INSERT INTO audit_logs (user_id, action, resource_type, resource_id, metadata)
-         VALUES ($1, 'disbursement_blocked_kyc', 'salary_cycle', $2, $3::jsonb)`,
+        `INSERT INTO audit_logs (user_id, actor_type, action, resource_type, resource_id, metadata)
+         VALUES ($1, 'user', 'disbursement_blocked_kyc', 'salary_cycle', $2, $3::jsonb)`,
         [userId, cycleId, JSON.stringify({ kycStatus, triggerSource })],
       );
       throw new KycNotVerifiedError(kycStatus);
@@ -347,7 +389,6 @@ export class SalarySplitService {
         }
 
         if (preview.totalAllocatedKobo > 0) {
-          // Verify collection account has sufficient balance
           const colBalRes = await client.query<{ balance_kobo: string }>(
             `SELECT balance_kobo FROM financial_accounts
              WHERE user_id = $1 AND account_type = 'collection' AND currency = 'NGN'
@@ -377,9 +418,9 @@ export class SalarySplitService {
             const allocInsert = await client.query<{ id: string }>(
               `INSERT INTO allocations (
                  salary_cycle_id, user_id, allocation_rule_id, rule_name, destination_type,
-                 beneficiary_id, savings_wallet_id, rule_type, percentage_bps, amount_kobo, priority, status
+                 beneficiary_id, savings_wallet_id, rule_type, percentage_bps, amount_kobo, priority, status, skip_reason
                )
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending')
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', '')
                ON CONFLICT (salary_cycle_id, allocation_rule_id) DO NOTHING
                RETURNING id`,
               [
@@ -423,6 +464,31 @@ export class SalarySplitService {
               );
             }
           }
+        }
+
+        for (const skipped of preview.skippedItems) {
+          await client.query(
+            `INSERT INTO allocations (
+               salary_cycle_id, user_id, allocation_rule_id, rule_name, destination_type,
+               beneficiary_id, savings_wallet_id, rule_type, percentage_bps, amount_kobo, priority, status, skip_reason
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'skipped_insufficient_funds', $12)
+             ON CONFLICT (salary_cycle_id, allocation_rule_id) DO NOTHING`,
+            [
+              cycleId,
+              userId,
+              skipped.ruleId,
+              skipped.ruleName,
+              skipped.destinationType,
+              skipped.beneficiaryId,
+              skipped.savingsWalletId,
+              skipped.ruleType,
+              skipped.percentageBps,
+              skipped.amountKobo,
+              skipped.priority,
+              skipped.skipReason ?? '',
+            ],
+          );
         }
 
         await client.query(
@@ -469,8 +535,7 @@ export class SalarySplitService {
       };
     }
 
-    // 3. Execute pending/failed payment_transactions safely outside long DB lock,
-    //    committing each leg atomically with idempotency protection.
+    // 3. Execute pending/failed payment_transactions with atomic per-leg claim so concurrent calls never double-pay
     const txsRes = await this.db.query<{
       id: string;
       allocation_id: string;
@@ -493,10 +558,9 @@ export class SalarySplitService {
     );
 
     let failedCount = 0;
-    let pendingCount = 0;
 
     for (const tx of txsRes.rows) {
-      if (tx.status === 'successful') {
+      if (tx.status === 'successful' || tx.status === 'reversed') {
         continue;
       }
 
@@ -508,7 +572,7 @@ export class SalarySplitService {
             `SELECT status FROM payment_transactions WHERE id = $1 FOR UPDATE`,
             [tx.id],
           );
-          if (locked.rows[0]?.status === 'successful') return;
+          if (locked.rows[0]?.status === 'successful' || locked.rows[0]?.status === 'reversed') return;
 
           const { ledgerTransactionId } = await postBalancedTransaction(client, {
             userId,
@@ -528,6 +592,12 @@ export class SalarySplitService {
              WHERE id = $3`,
             [`SAV_${tx.id.slice(0, 12)}`, ledgerTransactionId, tx.id],
           );
+          if (tx.savings_wallet_id) {
+            await client.query(
+              `UPDATE savings_wallets SET balance_kobo = balance_kobo + $1, updated_at = NOW() WHERE id = $2 AND user_id = $3`,
+              [amountKobo, tx.savings_wallet_id, userId],
+            );
+          }
           await client.query(
             `UPDATE allocations SET status = 'completed', updated_at = NOW() WHERE id = $1`,
             [tx.allocation_id],
@@ -536,27 +606,95 @@ export class SalarySplitService {
         continue;
       }
 
-      // Beneficiary transfer leg
-      try {
-        // If we already have a provider_reference (e.g. previous timeout or pending transfer), verify before retrying!
-        if (tx.provider_reference && (tx.status === 'processing' || tx.status === 'pending')) {
+      // If a transfer leg is already 'processing' with a provider reference and a manual/retry refresh was requested,
+      // safely query verifyTransfer first instead of skipping for 30s or issuing a duplicate transfer.
+      if (tx.status === 'processing' && tx.provider_reference) {
+        try {
           const verified = await this.paymentProvider.verifyTransfer(tx.provider_reference);
           if (verified.status === 'successful') {
-            await this.settleBeneficiaryTransferSuccess(tx.id, tx.allocation_id, userId, cycleId, amountKobo, tx.destination_label, verified.reference, verified.transferCode);
+            await this.settleBeneficiaryTransferSuccess(
+              tx.id,
+              tx.allocation_id,
+              userId,
+              cycleId,
+              amountKobo,
+              tx.destination_label,
+              verified.reference,
+              verified.transferCode,
+            );
             continue;
           }
           if (verified.status === 'pending' || verified.status === 'processing') {
-            pendingCount += 1;
             continue;
           }
-          // If verified status is 'failed', allow retry with a fresh attempt reference while keeping idempotency_key audit
+          // Verified as failed on provider: transition to failed so retry claim below can safely re-initiate
+          await this.markBeneficiaryTransferFailed(
+            tx.id,
+            tx.allocation_id,
+            verified.failureReason || 'Transfer failed during status verification',
+          );
+          tx.status = 'failed';
+        } catch (err) {
+          logger.warn('verifyTransfer check error before retry', {
+            txId: tx.id,
+            error: err instanceof Error ? err.message : 'Unknown error',
+          });
+          continue;
+        }
+      }
+
+      // Beneficiary transfer leg — atomic claim before touching external payment provider
+      const claimRes = await this.db.query<{
+        id: string;
+        provider_reference: string | null;
+        retry_count: number;
+      }>(
+        `UPDATE payment_transactions
+         SET status = 'processing', updated_at = NOW()
+         WHERE id = $1
+           AND (
+             status IN ('pending', 'failed')
+             OR (status = 'processing' AND updated_at < NOW() - INTERVAL '30 seconds')
+           )
+         RETURNING id, provider_reference, retry_count`,
+        [tx.id],
+      );
+
+      if (claimRes.rows.length === 0) {
+        // Another active worker owns or already settled this leg
+        continue;
+      }
+
+      const previousStatus = tx.status;
+      const existingRef = claimRes.rows[0].provider_reference;
+
+      try {
+        // If a provider_reference already existed from a previous pending/timeout attempt, verify first before retrying
+        if (existingRef && (previousStatus === 'processing' || previousStatus === 'pending')) {
+          const verified = await this.paymentProvider.verifyTransfer(existingRef);
+          if (verified.status === 'successful') {
+            await this.settleBeneficiaryTransferSuccess(
+              tx.id,
+              tx.allocation_id,
+              userId,
+              cycleId,
+              amountKobo,
+              tx.destination_label,
+              verified.reference,
+              verified.transferCode,
+            );
+            continue;
+          }
+          if (verified.status === 'pending' || verified.status === 'processing') {
+            continue;
+          }
         }
 
         const recipientCode = await this.ensureTransferRecipient(userId, tx.beneficiary_id!);
         const transferReference =
-          tx.provider_reference && tx.status !== 'failed'
-            ? tx.provider_reference
-            : `ps_trf_${tx.id.replace(/-/g, '').slice(0, 18)}_${tx.retry_count + 1}`;
+          existingRef && previousStatus !== 'failed'
+            ? existingRef
+            : `ps_trf_${tx.id.replace(/-/g, '').slice(0, 18)}_${claimRes.rows[0].retry_count + 1}`;
 
         // Persist reference BEFORE calling provider so timeouts can be verified safely
         await this.db.query(
@@ -592,8 +730,6 @@ export class SalarySplitService {
             transferRes.failureReason || 'Transfer declined by payment provider',
           );
         } else {
-          // Asynchronous pending/processing — await Paystack webhook or verification poll
-          pendingCount += 1;
           await this.db.query(
             `UPDATE payment_transactions
              SET status = $1, provider_transfer_code = $2, updated_at = NOW()
@@ -623,47 +759,7 @@ export class SalarySplitService {
     }
 
     // 4. Compute authoritative salary cycle state from all legs
-    const summaryRes = await this.db.query<{
-      total: string;
-      successful: string;
-      failed: string;
-      pending: string;
-    }>(
-      `SELECT
-         COUNT(*) AS total,
-         COUNT(*) FILTER (WHERE status = 'successful') AS successful,
-         COUNT(*) FILTER (WHERE status = 'failed') AS failed,
-         COUNT(*) FILTER (WHERE status IN ('pending', 'processing')) AS pending
-       FROM payment_transactions
-       WHERE salary_cycle_id = $1 AND tx_type IN ('savings_transfer', 'beneficiary_transfer')`,
-      [cycleId],
-    );
-
-    const counts = summaryRes.rows[0];
-    const total = Number(counts?.total ?? 0);
-    const successful = Number(counts?.successful ?? 0);
-    const failed = Number(counts?.failed ?? 0);
-    const pending = Number(counts?.pending ?? 0);
-
-    let cycleStatus: 'completed' | 'partially_completed' | 'failed' | 'processing' = 'completed';
-    if (total === 0 || successful === total) {
-      cycleStatus = 'completed';
-    } else if (pending > 0) {
-      cycleStatus = successful > 0 ? 'partially_completed' : 'processing';
-    } else if (failed > 0 && successful > 0) {
-      cycleStatus = 'partially_completed';
-    } else if (failed > 0 && successful === 0) {
-      cycleStatus = 'failed';
-    }
-
-    await this.db.query(
-      `UPDATE salary_cycles
-       SET status = $1,
-           processed_at = CASE WHEN $1 = 'completed' THEN NOW() ELSE processed_at END,
-           updated_at = NOW()
-       WHERE id = $2`,
-      [cycleStatus, cycleId],
-    );
+    const { cycleStatus, total, successful, failed, pending } = await this.recomputeCycleStatus(cycleId);
 
     await this.db.query(
       `UPDATE processing_jobs
@@ -712,6 +808,66 @@ export class SalarySplitService {
       remainingKobo: prepResult.remainingKobo,
       reconciliation,
     };
+  }
+
+  public async recomputeCycleStatus(
+    cycleId: string,
+    client?: DbClient,
+  ): Promise<{
+    cycleStatus: 'completed' | 'partially_completed' | 'failed' | 'processing';
+    total: number;
+    successful: number;
+    failed: number;
+    pending: number;
+  }> {
+    const runner = client ?? this.db;
+    const summaryRes = await runner.query<{
+      total: string;
+      successful: string;
+      reversed: string;
+      failed: string;
+      pending: string;
+    }>(
+      `SELECT
+         COUNT(*) AS total,
+         COUNT(*) FILTER (WHERE status = 'successful') AS successful,
+         COUNT(*) FILTER (WHERE status = 'reversed') AS reversed,
+         COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+         COUNT(*) FILTER (WHERE status IN ('pending', 'processing')) AS pending
+       FROM payment_transactions
+       WHERE salary_cycle_id = $1 AND tx_type IN ('savings_transfer', 'beneficiary_transfer')`,
+      [cycleId],
+    );
+
+    const counts = summaryRes.rows[0];
+    const total = Number(counts?.total ?? 0);
+    const successful = Number(counts?.successful ?? 0);
+    const reversed = Number(counts?.reversed ?? 0);
+    const failed = Number(counts?.failed ?? 0);
+    const pending = Number(counts?.pending ?? 0);
+    const settled = successful + reversed;
+
+    let cycleStatus: 'completed' | 'partially_completed' | 'failed' | 'processing' = 'completed';
+    if (total === 0 || settled === total) {
+      cycleStatus = 'completed';
+    } else if (pending > 0) {
+      cycleStatus = settled > 0 ? 'partially_completed' : 'processing';
+    } else if (failed > 0 && settled > 0) {
+      cycleStatus = 'partially_completed';
+    } else if (failed > 0 && settled === 0) {
+      cycleStatus = 'failed';
+    }
+
+    await runner.query(
+      `UPDATE salary_cycles
+       SET status = $1,
+           processed_at = CASE WHEN $1 = 'completed' THEN COALESCE(processed_at, NOW()) ELSE processed_at END,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [cycleStatus, cycleId],
+    );
+
+    return { cycleStatus, total, successful, failed, pending };
   }
 
   private async ensureTransferRecipient(userId: string, beneficiaryId: string): Promise<string> {
@@ -788,7 +944,7 @@ export class SalarySplitService {
         `SELECT status FROM payment_transactions WHERE id = $1 FOR UPDATE`,
         [txId],
       );
-      if (locked.rows[0]?.status === 'successful') {
+      if (locked.rows[0]?.status === 'successful' || locked.rows[0]?.status === 'reversed') {
         return;
       }
 
@@ -834,11 +990,11 @@ export class SalarySplitService {
              failure_reason = $1,
              retry_count = retry_count + 1,
              updated_at = NOW()
-         WHERE id = $2 AND status <> 'successful'`,
+         WHERE id = $2 AND status NOT IN ('successful', 'reversed')`,
         [reason, txId],
       );
       await client.query(
-        `UPDATE allocations SET status = 'failed', updated_at = NOW() WHERE id = $1 AND status <> 'completed'`,
+        `UPDATE allocations SET status = 'failed', updated_at = NOW() WHERE id = $1 AND status NOT IN ('completed', 'reversed')`,
         [allocationId],
       );
     });
@@ -898,6 +1054,177 @@ export class SalarySplitService {
          WHERE id = $2`,
         [amountKobo, tx.salary_cycle_id],
       );
+
+      await this.recomputeCycleStatus(tx.salary_cycle_id, client);
+    });
+  }
+
+  public async withdrawFromWalletToCollection(
+    userId: string,
+    walletId: string,
+    amountKobo: number,
+    idempotencyKey?: string,
+  ): Promise<{
+    wallet: { id: string; name: string; category: string; targetKobo: number; balanceKobo: number; status: string };
+    transactionId: string;
+    duplicate?: boolean;
+    reconciliation: Awaited<ReturnType<typeof reconcileUserBalances>>;
+  }> {
+    if (!Number.isSafeInteger(amountKobo) || amountKobo <= 0) {
+      throw new DomainValidationError('Withdrawal amount must be a positive integer in kobo.');
+    }
+
+    // Strict backend KYC gate for wallet-to-salary movements
+    const kycRes = await this.db.query<{ status: string }>(
+      `SELECT status FROM kyc_records WHERE user_id = $1`,
+      [userId],
+    );
+    const kycStatus = kycRes.rows[0]?.status ?? 'unverified';
+    if (kycStatus !== 'verified') {
+      await this.db.query(
+        `INSERT INTO audit_logs (user_id, actor_type, action, resource_type, resource_id, metadata)
+         VALUES ($1, 'user', 'wallet_withdrawal_blocked_kyc', 'savings_wallet', $2, $3::jsonb)`,
+        [userId, walletId, JSON.stringify({ kycStatus, amountKobo })],
+      );
+      throw new KycNotVerifiedError(
+        kycStatus,
+        `Wallet movement blocked: KYC verification is required (current status: ${kycStatus}).`,
+      );
+    }
+
+    return this.db.transaction(async (client) => {
+      const resolvedIdempKey = idempotencyKey?.trim() ? `wdr:${userId}:${idempotencyKey.trim()}` : null;
+
+      if (resolvedIdempKey) {
+        const existingTx = await client.query<{ id: string }>(
+          `SELECT id FROM payment_transactions WHERE idempotency_key = $1 AND user_id = $2`,
+          [resolvedIdempKey, userId],
+        );
+        if (existingTx.rows.length > 0) {
+          const wExisting = await client.query<{
+            id: string;
+            name: string;
+            category: string;
+            target_kobo: string;
+            balance_kobo: string;
+            status: string;
+          }>(
+            `SELECT id, name, category, target_kobo, balance_kobo, status FROM savings_wallets WHERE id = $1 AND user_id = $2`,
+            [walletId, userId],
+          );
+          if (wExisting.rows.length === 0) throw new DomainValidationError('Wallet not found.');
+          const ew = wExisting.rows[0];
+          const reconciliation = await reconcileUserBalances(client, userId);
+          return {
+            wallet: {
+              id: ew.id,
+              name: ew.name,
+              category: ew.category,
+              targetKobo: Number(ew.target_kobo),
+              balanceKobo: Number(ew.balance_kobo),
+              status: ew.status,
+            },
+            transactionId: existingTx.rows[0].id,
+            duplicate: true,
+            reconciliation,
+          };
+        }
+      }
+
+      const wRes = await client.query<{
+        id: string;
+        name: string;
+        category: string;
+        target_kobo: string;
+        balance_kobo: string;
+        status: string;
+      }>(
+        `SELECT id, name, category, target_kobo, balance_kobo, status
+         FROM savings_wallets
+         WHERE id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [walletId, userId],
+      );
+
+      if (wRes.rows.length === 0) {
+        throw new DomainValidationError('Wallet not found.');
+      }
+
+      const wallet = wRes.rows[0];
+      const currentBal = Number(wallet.balance_kobo);
+      if (currentBal < amountKobo) {
+        throw new DomainValidationError(
+          `Insufficient wallet balance (${formatNgnFromKobo(currentBal)}) for withdrawal of ${formatNgnFromKobo(amountKobo)}.`,
+        );
+      }
+
+      const txRef = `WDR_${walletId.replace(/-/g, '').slice(0, 8)}_${Date.now()}`;
+      const finalIdempKey = resolvedIdempKey || `wdr:${txRef}`;
+      const { ledgerTransactionId } = await postBalancedTransaction(client, {
+        userId,
+        salaryCycleId: null,
+        reference: `WALLET_WDR:${txRef}`,
+        txType: 'wallet_withdrawal',
+        description: `Transfer from wallet "${wallet.name}" back to salary collection account`,
+        entries: [
+          { accountType: 'collection', direction: 'debit', amountKobo },
+          { accountType: 'savings', direction: 'credit', amountKobo },
+        ],
+      });
+
+      const updatedWalletRes = await client.query<{
+        id: string;
+        name: string;
+        category: string;
+        target_kobo: string;
+        balance_kobo: string;
+        status: string;
+      }>(
+        `UPDATE savings_wallets
+         SET balance_kobo = balance_kobo - $1, updated_at = NOW()
+         WHERE id = $2
+         RETURNING id, name, category, target_kobo, balance_kobo, status`,
+        [amountKobo, walletId],
+      );
+
+      const ptRes = await client.query<{ id: string }>(
+        `INSERT INTO payment_transactions (
+           user_id, savings_wallet_id, tx_type, destination_label, amount_kobo,
+           status, idempotency_key, provider, provider_reference, ledger_transaction_id
+         )
+         VALUES ($1, $2, 'wallet_withdrawal', $3, $4, 'successful', $5, 'internal_ledger', $6, $7)
+         RETURNING id`,
+        [
+          userId,
+          walletId,
+          `Salary Collection Account (from ${wallet.name})`,
+          amountKobo,
+          finalIdempKey,
+          txRef,
+          ledgerTransactionId,
+        ],
+      );
+
+      await client.query(
+        `INSERT INTO audit_logs (user_id, actor_type, action, resource_type, resource_id, metadata)
+         VALUES ($1, 'user', 'wallet_withdrawal', 'savings_wallet', $2, $3::jsonb)`,
+        [userId, walletId, JSON.stringify({ amountKobo, transactionId: ptRes.rows[0].id })],
+      );
+
+      const reconciliation = await reconcileUserBalances(client, userId);
+      const uw = updatedWalletRes.rows[0];
+      return {
+        wallet: {
+          id: uw.id,
+          name: uw.name,
+          category: uw.category,
+          targetKobo: Number(uw.target_kobo),
+          balanceKobo: Number(uw.balance_kobo),
+          status: uw.status,
+        },
+        transactionId: ptRes.rows[0].id,
+        reconciliation,
+      };
     });
   }
 }

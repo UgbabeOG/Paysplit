@@ -1,50 +1,64 @@
 # PaySplit REST API Documentation
 
-All authenticated endpoints require `Authorization: Bearer <token>` and enforce user ownership via `req.authUser.id`.
+All authenticated user endpoints require `Authorization: Bearer <user_token>` and enforce user ownership via `req.authUser.id` (`role === 'user'`) plus live `token_version` validation. Admin endpoints require an isolated `role === 'admin'` Bearer token issued by `/api/v1/admin/bootstrap` or `/api/v1/admin/login`.
 
 ## Health & Config
 - `GET /health` — Process liveness check
 - `GET /ready` — Database connectivity readiness check
 - `GET /api/v1/auth/config` — Public runtime auth mode (`clerk` | `local`) and provider configuration flags
 
-## Authentication & Profile
-- `POST /api/v1/auth/register` — Local registration (when Clerk is not configured)
+## Authentication, Password Reset, Email Verification & Profile
+- `POST /api/v1/auth/register` — Local registration accepting `email`, `password`, `firstName`, `lastName`, `phone`, `country`, generating a 6-digit email verification code
 - `POST /api/v1/auth/login` — Local login returning signed Bearer token
-- `POST /api/v1/auth/logout` — Session logout
-- `GET /api/v1/me` — Authenticated user profile & KYC summary
-- `PUT /api/v1/me` — Update profile fields and onboarding status
+- `POST /api/v1/auth/forgot-password` — Generate single-use password reset token (delivered via email / sandbox preview)
+- `POST /api/v1/auth/reset-password` — Complete password reset and revoke prior sessions
+- `POST /api/v1/auth/verify-email` — Verify 6-digit email code
+- `POST /api/v1/auth/resend-verification` — Issue and deliver a fresh 6-digit verification code
+- `POST /api/v1/auth/logout` — Revoke current session (`token_version + 1`)
+- `GET /api/v1/me` — Authenticated user profile, `country`, `emailVerified`, `kycRegion`, & KYC summary
+- `PUT /api/v1/me` — Update `firstName`, `lastName`, `phone`, `country`, and `onboardingCompleted`
+- `GET /api/v1/me/export` — Download portable JSON archive of personal data, masked KYC, destinations, rules, and ledger cycles
 
 ## Dashboard & Salary Setup
-- `GET /api/v1/dashboard` — Reconciled balances, collection account, active rules, recent cycles, recent transactions, and unread notification count
-- `GET /api/v1/salary-profile` — Get salary schedule
-- `PUT /api/v1/salary-profile` — Update employer, `expectedSalaryKobo`, `payDayOfMonth`, and `autoSplitEnabled`
-- `GET /api/v1/collection-accounts` — Retrieve dedicated virtual account
-- `POST /api/v1/collection-accounts` — Provision Paystack DVA (`preferred_bank: "test-bank"` in test mode)
-- `POST /api/v1/collection-accounts/requery` — Requery DVA or verify an incoming Paystack `providerReference`
+- `GET /api/v1/dashboard` — Reconciled balances (including `periodSalaryReceivedKobo`), `userFlags`, `wallets`, collection account, active rules, recent cycles, recent transactions, and unread notification count
+- `GET /api/v1/salary-profile`, `PUT /api/v1/salary-profile` — Informational employer schedule (`employerName`, `expectedSalaryKobo`, `payDayOfMonth` 1–31, `autoSplitEnabled`)
+- `GET /api/v1/collection-accounts`, `POST /api/v1/collection-accounts` — Retrieve or provision Paystack dedicated virtual account (blocked with `403 KYC_NOT_VERIFIED` until KYC is `verified`)
+- `POST /api/v1/collection-accounts/requery` — Requery DVA or verify an incoming Paystack `providerReference` (requires `kycStatus === 'verified'` and `channel === 'dedicated_nuban'`)
 
-## Nigerian KYC (Dojah Sandbox)
-- `GET /api/v1/kyc/status` — Masked KYC status and liveness result
-- `POST /api/v1/kyc/initiate` — Submit 11-digit NIN, 11-digit BVN, DOB, and live camera selfie base64 to Dojah Sandbox
+## Nigeria & International KYC
+- `GET /api/v1/kyc/status` — Masked KYC status across all 7 states (`unverified`, `in_progress`, `pending`, `requires_review`, `verified`, `rejected`, `reverification_required`), `ngIdType`, `providerCode`, and liveness result
+- `POST /api/v1/kyc/initiate` — Submit Nigeria KYC (`ngIdType: 'bvn' | 'nin' | 'both'`, `nin`, `bvn`, `dob`, `selfieBase64`) or International KYC (`country`, `documentType`, `documentNumber`, `dob`, `selfieBase64`)
 - `POST /api/v1/kyc/callback` — Refresh verification status from Dojah by `providerReference`
 
-## Beneficiaries, Savings & Allocation Rules
+## Beneficiaries, Internal Wallets & Allocation Rules
 - `GET /api/v1/banks` — Nigerian bank codes
-- `GET /api/v1/beneficiaries`, `POST /api/v1/beneficiaries`, `PUT /api/v1/beneficiaries/:id`, `DELETE /api/v1/beneficiaries/:id`
-- `GET /api/v1/savings`, `PUT /api/v1/savings`, `GET /api/v1/savings/transactions`
-- `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/:id`, `DELETE /api/v1/rules/:id`
-- `POST /api/v1/allocations/preview` — Server-side integer-kobo preview for a given `grossSalaryKobo`
+- `POST /api/v1/beneficiaries/resolve` — Resolve/verify 10-digit NUBAN account holder name via Paystack
+- `GET /api/v1/beneficiaries`, `POST /api/v1/beneficiaries`, `PUT /api/v1/beneficiaries/:id`, `DELETE /api/v1/beneficiaries/:id` — Includes `category`, `isVerified`, live Paystack NUBAN resolution, and `409 DESTINATION_IN_USE` deletion guard (pass `?force=true` to cascade-delete linked rules)
+- `GET /api/v1/wallets`, `POST /api/v1/wallets`, `PUT /api/v1/wallets/:id`, `DELETE /api/v1/wallets/:id` — Multi-wallet vaults with `category`, optional `targetKobo`, `409 WALLET_HAS_BALANCE`, and `409 DESTINATION_IN_USE` guards
+- `POST /api/v1/wallets/:id/withdraw` — Move eligible funds back to salary collection account (strictly requires `kycStatus === 'verified'`)
+- `GET /api/v1/savings`, `PUT /api/v1/savings`, `GET /api/v1/savings/transactions` — Backwards-compatible wallet endpoints
+- `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/:id`, `DELETE /api/v1/rules/:id` — Enforces max 1 split rule per destination (`409 RULE_EXISTS_FOR_DESTINATION` with `existingRuleId`), priority `1..10`, and active percentage cap `<= 100%`
+- `POST /api/v1/allocations/preview` — Server-side integer-kobo preview returning `items`, `skippedItems` (`skipped_insufficient_funds`), and `remainingBalanceKobo`
 
 ## Salary Cycles, Transactions, Receipts & Statements
 - `GET /api/v1/salary-cycles`, `GET /api/v1/salary-cycles/:id`
-- `POST /api/v1/salary-cycles/:id/process` — Trigger or safely retry split (requires `kycStatus === 'verified'`; returns `403 KYC_NOT_VERIFIED` otherwise)
-- `GET /api/v1/transactions` — Filterable by `status`, `txType`, `from`, `to`
-- `GET /api/v1/transactions/:id` — Transaction details + double-entry ledger lines
-- `GET /api/v1/transactions/:id/receipt` — Structured receipt payload
-- `POST /api/v1/transactions/:id/reverse` — Reverse failed transfer back to `collection` balance via balanced ledger entry
-- `GET /api/v1/statements` — JSON reconciliation statement or `?format=csv` download
+- `POST /api/v1/salary-cycles/:id/process` — Manual `"Run Now"` or safe retry split with in-process lock + atomic SQL leg claim (requires `kycStatus === 'verified'`)
+- `GET /api/v1/transactions` — Searchable (`?q=`) & paginated (`?limit=`, `?offset=`) transaction ledger returning `{ transactions, total, limit, offset }`, filterable by `status`, `txType` (`salary_credit`, `beneficiary_transfer`, `savings_transfer`, `wallet_withdrawal`, `fee`, `refund`), `from`, `to`
+- `GET /api/v1/transactions/:id`, `POST /api/v1/transactions/:id/reverse`
+- `GET /api/v1/transactions/:id/receipt` — JSON receipt or `?format=pdf` downloadable PDF receipt
+- `GET /api/v1/statements` — JSON reconciliation statement, `?format=csv`, or `?format=pdf` downloadable PDF statement (`?from=`, `?to=`)
+
+## Compliance Admin Portal (Isolated Auth)
+- `GET /api/v1/admin/status` — Reports `passcodeEnvConfigured` and `bootstrapped` state
+- `POST /api/v1/admin/bootstrap`, `POST /api/v1/admin/login`, `POST /api/v1/admin/logout` — Isolated `role === 'admin'` auth lifecycle
+- `POST /api/v1/admin/forgot-password`, `POST /api/v1/admin/reset-password`, `GET /api/v1/admin/me`, `PUT /api/v1/admin/me` — Admin self-service profile & password management
+- `GET /api/v1/admin/overview` — Platform KPIs (`totalUsers`, `verifiedUsers`, `unverifiedUsers`, `pendingReviewUsers`, `totalSalaryPaidKobo`, `totalCycles`)
+- `GET /api/v1/admin/users`, `GET /api/v1/admin/users/:id` — Searchable/filterable inspection (`?q=`, `?kycStatus=`) with `isEligibleForTestPayin`, masked beneficiary numbers (`accountNumberMasked`), rules, ledger balances, and split outcomes
+- `POST /api/v1/admin/users/:id/kyc` — Set any of the 7 KYC statuses (`verified`, `requires_review`, `rejected`, `reverification_required`, `pending`, `in_progress`, `unverified`)
+- `POST /api/v1/admin/users/:id/test-payin` — Execute sandbox salary pay-in (`403 KYC_NOT_VERIFIED` if user KYC is not verified)
 
 ## Notifications, Audit Logs & Webhooks
 - `GET /api/v1/notifications`, `POST /api/v1/notifications/:id/read`, `POST /api/v1/notifications/read-all`
-- `GET /api/v1/audit-logs`
-- `POST /api/v1/webhooks/payments` — Paystack webhook (`x-paystack-signature` HMAC-SHA512 verified)
+- `GET /api/v1/audit-logs` — Includes `actor_type`, `actor_email`, and `ip_address`
+- `POST /api/v1/webhooks/payments` — Paystack webhook (`x-paystack-signature` HMAC-SHA512 verified; failed events retryable)
 - `POST /api/v1/webhooks/kyc` — Dojah webhook (`x-dojah-signature` HMAC-SHA256 verified)

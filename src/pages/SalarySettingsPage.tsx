@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell, LoadingRows, StatusText } from '../components/AppShell.tsx';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
@@ -54,6 +55,14 @@ export function SalarySettingsPage() {
     queryFn: async () => {
       const token = await getAccessToken();
       return apiFetch<CollectionAccountDto>('/api/v1/collection-accounts', { token });
+    },
+  });
+
+  const kycQuery = useQuery({
+    queryKey: ['kyc-status'],
+    queryFn: async () => {
+      const token = await getAccessToken();
+      return apiFetch<{ status: string }>('/api/v1/kyc/status', { token });
     },
   });
 
@@ -230,7 +239,7 @@ export function SalarySettingsPage() {
 
             {profileQuery.data?.nextExpectedDate && (
               <div className="text-xs text-slate-500">
-                Next projected pay date: {formatDateOnly(profileQuery.data.nextExpectedDate)}
+                Next projected pay date: {formatDateOnly(profileQuery.data.nextExpectedDate)}. Expected dates are for planning only and never trigger splits — only confirmed salary credits arriving at your collection account trigger execution.
               </div>
             )}
 
@@ -247,7 +256,7 @@ export function SalarySettingsPage() {
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-6">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-slate-900">Paystack Dedicated Virtual Account</h2>
+              <h2 className="text-base font-semibold text-slate-900">Dedicated Salary Collection Account</h2>
               <span className="text-xs text-slate-500">
                 {collectionQuery.data?.providerConfigured
                   ? 'Paystack Key Active'
@@ -256,39 +265,74 @@ export function SalarySettingsPage() {
             </div>
 
             {collectionQuery.data?.collectionAccount ? (
-              <div className="mt-4 p-4 bg-[#F8FAFC] border border-slate-200 rounded-lg space-y-2">
-                <div className="flex justify-between text-sm">
-                  <span className="text-slate-500">Bank</span>
-                  <span className="font-medium text-slate-900">{collectionQuery.data.collectionAccount.bankName}</span>
+              <div className="mt-4 space-y-3">
+                <div className="p-4 bg-[#F8FAFC] border border-slate-200 rounded-lg space-y-2">
+                  <div className="flex justify-between text-sm">
+                    <span className="text-slate-500">Bank</span>
+                    <span className="font-medium text-slate-900">{collectionQuery.data.collectionAccount.bankName}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span className="text-slate-500">NUBAN Account</span>
+                    <span className="font-mono font-bold text-slate-900">
+                      {collectionQuery.data.collectionAccount.accountNumber}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span className="text-slate-500">Account Name</span>
+                    <span className="text-slate-900">{collectionQuery.data.collectionAccount.accountName}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span className="text-slate-500">Status</span>
+                    <StatusText status={collectionQuery.data.collectionAccount.status} />
+                  </div>
                 </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-slate-500">NUBAN Account</span>
-                  <span className="font-mono font-bold text-slate-900">
-                    {collectionQuery.data.collectionAccount.accountNumber}
-                  </span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-slate-500">Account Name</span>
-                  <span className="text-slate-900">{collectionQuery.data.collectionAccount.accountName}</span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-slate-500">Status</span>
-                  <StatusText status={collectionQuery.data.collectionAccount.status} />
+                <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs text-emerald-900">
+                    Share these virtual account details with your employer payroll team so salary deposits route directly to PaySplit.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ca = collectionQuery.data?.collectionAccount;
+                      if (!ca) return;
+                      navigator.clipboard?.writeText(
+                        `Bank: ${ca.bankName}\nAccount Number: ${ca.accountNumber}\nAccount Name: ${ca.accountName}`,
+                      );
+                      setFeedback({ type: 'success', text: 'Employer payroll account details copied to clipboard.' });
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-[#0D7A5F] bg-white border border-emerald-300 rounded-lg whitespace-nowrap hover:bg-emerald-50"
+                  >
+                    Copy Payroll Details
+                  </button>
                 </div>
               </div>
             ) : (
-              <div className="mt-4">
+              <div className="mt-4 space-y-3">
                 <p className="text-sm text-slate-600">
                   Provision a dedicated NUBAN via Paystack Test Mode (`preferred_bank: test-bank`) as the source account for your salary splits.
                 </p>
-                <button
-                  type="button"
-                  onClick={handleProvisionDva}
-                  disabled={dvaLoading}
-                  className="mt-4 px-5 py-2.5 text-sm font-semibold text-white bg-[#0F172A] hover:bg-slate-800 disabled:opacity-50 rounded-lg"
-                >
-                  {dvaLoading ? 'Creating Account...' : 'Create Paystack Collection Account'}
-                </button>
+                {kycQuery.data && kycQuery.data.status !== 'verified' ? (
+                  <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+                    <p>
+                      Identity verification (KYC) must be approved before activating your dedicated collection account.
+                    </p>
+                    <Link
+                      to="/kyc"
+                      className="inline-block px-3 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg"
+                    >
+                      Complete KYC Verification
+                    </Link>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleProvisionDva}
+                    disabled={dvaLoading}
+                    className="mt-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0F172A] hover:bg-slate-800 disabled:opacity-50 rounded-lg"
+                  >
+                    {dvaLoading ? 'Creating Account...' : 'Create Paystack Collection Account'}
+                  </button>
+                )}
               </div>
             )}
           </div>

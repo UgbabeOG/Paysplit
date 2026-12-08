@@ -91,6 +91,26 @@ export class PaystackProvider implements PaymentProvider {
     }
   }
 
+  public async resolveBankAccount(accountNumber: string, bankCode: string): Promise<{
+    accountNumber: string;
+    accountName: string;
+    bankCode: string;
+  }> {
+    const qs = new URLSearchParams({
+      account_number: accountNumber,
+      bank_code: bankCode,
+    });
+    const data = await this.request<{ account_number: string; account_name: string }>(
+      'GET',
+      `/bank/resolve?${qs.toString()}`,
+    );
+    return {
+      accountNumber: data.account_number,
+      accountName: data.account_name,
+      bankCode,
+    };
+  }
+
   public async createDedicatedAccount(input: DedicatedAccountInput): Promise<DedicatedAccountResult> {
     // Paystack test mode requires preferred_bank: "test-bank" for dedicated NUBAN generation
     const preferredBank = this.getSecretKey().startsWith('sk_test_')

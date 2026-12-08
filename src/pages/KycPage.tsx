@@ -3,13 +3,19 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Camera, CheckCircle2, ShieldAlert, RefreshCw } from 'lucide-react';
 import { AppShell, LoadingRows, StatusText } from '../components/AppShell.tsx';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
-import { ApiError, apiFetch } from '../lib/api.ts';
+import { apiFetch } from '../lib/api.ts';
 import { formatDateTime } from '../lib/format.ts';
 
 interface KycStatusResponse {
   status: string;
+  kycRegion: 'NG' | 'INTL';
+  ngIdType?: 'bvn' | 'nin' | 'both';
+  providerCode?: string;
+  country: string;
   ninMasked: string;
   bvnMasked: string;
+  documentType: string;
+  documentMasked: string;
   dob: string;
   livenessStatus: string;
   livenessConfidence: number | null;
@@ -24,8 +30,13 @@ export function KycPage() {
   const { getAccessToken } = usePaySplitAuth();
   const queryClient = useQueryClient();
 
+  const [kycRegion, setKycRegion] = useState<'NG' | 'INTL'>('NG');
+  const [ngIdType, setNgIdType] = useState<'bvn' | 'nin' | 'both'>('both');
   const [nin, setNin] = useState('');
   const [bvn, setBvn] = useState('');
+  const [country, setCountry] = useState('GB');
+  const [documentType, setDocumentType] = useState<'passport' | 'national_id' | 'drivers_license'>('passport');
+  const [documentNumber, setDocumentNumber] = useState('');
   const [dob, setDob] = useState('');
   const [selfieDataUrl, setSelfieDataUrl] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
@@ -43,6 +54,19 @@ export function KycPage() {
       return apiFetch<KycStatusResponse>('/api/v1/kyc/status', { token });
     },
   });
+
+  useEffect(() => {
+    if (data) {
+      setKycRegion(data.kycRegion === 'INTL' ? 'INTL' : 'NG');
+      if (data.ngIdType === 'bvn' || data.ngIdType === 'nin' || data.ngIdType === 'both') {
+        setNgIdType(data.ngIdType);
+      }
+      if (data.country && data.country !== 'NG') {
+        setCountry(data.country);
+      }
+      if (data.dob) setDob(data.dob);
+    }
+  }, [data]);
 
   useEffect(() => {
     return () => {
@@ -90,14 +114,23 @@ export function KycPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    if (!/^\d{11}$/.test(nin)) {
-      setFeedback({ type: 'error', text: 'NIN must be exactly 11 digits.' });
-      return;
+
+    if (kycRegion === 'NG') {
+      if ((ngIdType === 'nin' || ngIdType === 'both') && !/^\d{11}$/.test(nin)) {
+        setFeedback({ type: 'error', text: 'NIN must be exactly 11 digits.' });
+        return;
+      }
+      if ((ngIdType === 'bvn' || ngIdType === 'both') && !/^\d{11}$/.test(bvn)) {
+        setFeedback({ type: 'error', text: 'BVN must be exactly 11 digits.' });
+        return;
+      }
+    } else {
+      if (documentNumber.trim().length < 4) {
+        setFeedback({ type: 'error', text: 'Enter a valid government ID or passport number.' });
+        return;
+      }
     }
-    if (!/^\d{11}$/.test(bvn)) {
-      setFeedback({ type: 'error', text: 'BVN must be exactly 11 digits.' });
-      return;
-    }
+
     if (!dob) {
       setFeedback({ type: 'error', text: 'Date of birth is required.' });
       return;
@@ -110,36 +143,51 @@ export function KycPage() {
     setSubmitting(true);
     try {
       const token = await getAccessToken();
-      const res = await apiFetch<{ status: string; rejectionReason?: string }>('/api/v1/kyc/initiate', {
-        method: 'POST',
-        token,
-        body: {
-          nin,
-          bvn,
-          dob,
-          selfieBase64: selfieDataUrl,
+      const body =
+        kycRegion === 'NG'
+          ? {
+              kycRegion: 'NG',
+              ngIdType,
+              nin: ngIdType === 'bvn' ? '' : nin,
+              bvn: ngIdType === 'nin' ? '' : bvn,
+              dob,
+              selfieBase64: selfieDataUrl,
+            }
+          : {
+              kycRegion: 'INTL',
+              country,
+              documentType,
+              documentNumber: documentNumber.trim(),
+              dob,
+              selfieBase64: selfieDataUrl,
+            };
+
+      const res = await apiFetch<{ status: string; providerCode?: string; message?: string; rejectionReason?: string }>(
+        '/api/v1/kyc/initiate',
+        {
+          method: 'POST',
+          token,
+          body,
         },
-      });
+      );
       await queryClient.invalidateQueries({ queryKey: ['kyc-status'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       if (res.status === 'verified') {
-        setFeedback({ type: 'success', text: 'Dojah KYC verification approved. Salary disbursements are now unlocked.' });
+        setFeedback({ type: 'success', text: 'KYC verification approved. Salary disbursements and collection account provisioning are now unlocked.' });
       } else {
-        setFeedback({ type: 'warning', text: res.rejectionReason || `Verification status updated: ${res.status}` });
+        setFeedback({
+          type: 'warning',
+          text: `${res.message || res.rejectionReason || `Verification status updated: ${res.status}`}${
+            res.providerCode ? ` (${res.providerCode})` : ''
+          }`,
+        });
       }
     } catch (err) {
       await refetch();
-      if (err instanceof ApiError && err.code === 'PROVIDER_CREDENTIALS_MISSING') {
-        setFeedback({
-          type: 'warning',
-          text: `Your masked KYC details were encrypted and saved as pending. ${err.message}`,
-        });
-      } else {
-        setFeedback({
-          type: 'error',
-          text: err instanceof Error ? err.message : 'KYC submission failed',
-        });
-      }
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'KYC submission failed',
+      });
     } finally {
       setSubmitting(false);
     }
@@ -159,8 +207,8 @@ export function KycPage() {
 
   return (
     <AppShell
-      title="Nigerian KYC Verification"
-      breadcrumb="Compliance / Dojah Sandbox"
+      title="Identity & KYC Verification"
+      breadcrumb="Compliance / Nigeria & International KYC"
       action={
         data?.providerReference ? (
           <button
@@ -194,21 +242,52 @@ export function KycPage() {
 
               <div className="mt-5 space-y-3 text-sm border-t border-slate-100 pt-4">
                 <div className="flex justify-between">
-                  <span className="text-slate-500">NIN (Masked)</span>
-                  <span className="font-mono text-slate-900">{data.ninMasked || 'Not submitted'}</span>
+                  <span className="text-slate-500">Compliance Track</span>
+                  <span className="font-medium text-slate-900">
+                    {data.kycRegion === 'INTL'
+                      ? `International (${data.country})`
+                      : `Nigeria (${(data.ngIdType || 'both').toUpperCase()})`}
+                  </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">BVN (Masked)</span>
-                  <span className="font-mono text-slate-900">{data.bvnMasked || 'Not submitted'}</span>
-                </div>
+                {data.kycRegion === 'NG' ? (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">NIN (Masked)</span>
+                      <span className="font-mono text-slate-900">{data.ninMasked || 'Not submitted'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">BVN (Masked)</span>
+                      <span className="font-mono text-slate-900">{data.bvnMasked || 'Not submitted'}</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Document Type</span>
+                      <span className="capitalize text-slate-900">
+                        {data.documentType ? data.documentType.replace('_', ' ') : 'Not submitted'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Document No.</span>
+                      <span className="font-mono text-slate-900">{data.documentMasked || 'Not submitted'}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-500">Liveness Check</span>
                   <StatusText status={data.livenessStatus} />
                 </div>
+                {data.providerCode && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Provider Code</span>
+                    <span className="font-mono text-xs text-slate-800">{data.providerCode}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-500">Dojah Sandbox Key</span>
                   <span className="text-xs font-medium text-slate-700">
-                    {data.dojahConfigured ? 'Configured' : 'Awaiting DOJAH_APP_ID & DOJAH_SECRET_KEY'}
+                    {data.dojahConfigured ? 'Configured' : 'Awaiting keys (Admin review active)'}
                   </span>
                 </div>
                 {data.verifiedAt && (
@@ -219,6 +298,14 @@ export function KycPage() {
                 )}
               </div>
 
+              {(data.status === 'reverification_required' || data.status === 'requires_review') && (
+                <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  {data.status === 'reverification_required'
+                    ? 'Re-verification is required before disbursements or wallet withdrawals can resume. Submit updated details and a live selfie on the right.'
+                    : 'Additional action or manual review is required for your submission.'}
+                </div>
+              )}
+
               {data.rejectionReason && (
                 <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC2626]">
                   {data.rejectionReason}
@@ -227,21 +314,45 @@ export function KycPage() {
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl p-6">
-              <h2 className="text-sm font-semibold text-slate-900">Verification Workflow</h2>
+              <h2 className="text-sm font-semibold text-slate-900">Backend KYC Enforcement Policy</h2>
               <ol className="mt-3 space-y-2.5 text-xs text-slate-600">
-                <li>1. Enter your 11-digit NIN, 11-digit BVN, and date of birth.</li>
-                <li>2. Capture a live selfie via your device camera for Dojah facial liveness verification.</li>
-                <li>3. PaySplit validates BVN demographics and NIN face match via Dojah Sandbox.</li>
-                <li>4. Disbursements remain locked by backend policy until verification reaches Verified.</li>
+                <li>1. Select Nigeria (11-digit NIN + BVN) or International (Passport / National ID).</li>
+                <li>2. Capture a live selfie via your camera for facial liveness verification.</li>
+                <li>3. Identity numbers are encrypted with AES-256-GCM at rest and masked in UI responses.</li>
+                <li>4. Disbursements stay strictly blocked by backend authorization until KYC is Verified.</li>
               </ol>
             </div>
           </div>
 
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6">
-            <h2 className="text-base font-semibold text-slate-900">Submit Identity & Liveness Check</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              NIN and BVN values are encrypted with AES-256-GCM at rest and never logged in plaintext.
-            </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Submit Identity & Liveness Check</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Identity numbers are encrypted with AES-256-GCM at rest and never logged in plaintext.
+                </p>
+              </div>
+              <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-[#F8FAFC]">
+                <button
+                  type="button"
+                  onClick={() => setKycRegion('NG')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                    kycRegion === 'NG' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  }`}
+                >
+                  Nigeria (NIN/BVN)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKycRegion('INTL')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                    kycRegion === 'INTL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  }`}
+                >
+                  International ID
+                </button>
+              </div>
+            </div>
 
             {feedback && (
               <div
@@ -259,38 +370,120 @@ export function KycPage() {
             )}
 
             <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="kyc-nin" className="block text-sm font-medium text-slate-700">
-                    11-Digit NIN
-                  </label>
-                  <input
-                    id="kyc-nin"
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={11}
-                    value={nin}
-                    onChange={(e) => setNin(e.target.value.replace(/\D/g, ''))}
-                    placeholder="70123456789"
-                    className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
-                  />
+              {kycRegion === 'NG' ? (
+                <div className="space-y-4">
+                  <div>
+                    <span className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Nigerian ID Choice
+                    </span>
+                    <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-[#F8FAFC]">
+                      {(
+                        [
+                          { id: 'both', label: 'BVN + NIN' },
+                          { id: 'bvn', label: 'BVN Only' },
+                          { id: 'nin', label: 'NIN Only' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setNgIdType(opt.id)}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                            ngIdType === opt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {(ngIdType === 'nin' || ngIdType === 'both') && (
+                      <div>
+                        <label htmlFor="kyc-nin" className="block text-sm font-medium text-slate-700">
+                          11-Digit NIN
+                        </label>
+                        <input
+                          id="kyc-nin"
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={11}
+                          value={nin}
+                          onChange={(e) => setNin(e.target.value.replace(/\D/g, ''))}
+                          placeholder="70123456789"
+                          className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                        />
+                      </div>
+                    )}
+                    {(ngIdType === 'bvn' || ngIdType === 'both') && (
+                      <div>
+                        <label htmlFor="kyc-bvn" className="block text-sm font-medium text-slate-700">
+                          11-Digit BVN
+                        </label>
+                        <input
+                          id="kyc-bvn"
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={11}
+                          value={bvn}
+                          onChange={(e) => setBvn(e.target.value.replace(/\D/g, ''))}
+                          placeholder="22222222222"
+                          className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor="kyc-bvn" className="block text-sm font-medium text-slate-700">
-                    11-Digit BVN
-                  </label>
-                  <input
-                    id="kyc-bvn"
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={11}
-                    value={bvn}
-                    onChange={(e) => setBvn(e.target.value.replace(/\D/g, ''))}
-                    placeholder="22222222222"
-                    className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
-                  />
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label htmlFor="kyc-country" className="block text-sm font-medium text-slate-700">
+                      Issuing Country
+                    </label>
+                    <select
+                      id="kyc-country"
+                      value={country}
+                      onChange={(e) => setCountry(e.target.value)}
+                      className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="GH">Ghana (GH)</option>
+                      <option value="KE">Kenya (KE)</option>
+                      <option value="GB">United Kingdom (GB)</option>
+                      <option value="US">United States (US)</option>
+                      <option value="CA">Canada (CA)</option>
+                      <option value="DE">Germany (DE)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="kyc-doctype" className="block text-sm font-medium text-slate-700">
+                      Document Type
+                    </label>
+                    <select
+                      id="kyc-doctype"
+                      value={documentType}
+                      onChange={(e) => setDocumentType(e.target.value as 'passport' | 'national_id' | 'drivers_license')}
+                      className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="passport">International Passport</option>
+                      <option value="national_id">National ID Card</option>
+                      <option value="drivers_license">Driver's License</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="kyc-docnum" className="block text-sm font-medium text-slate-700">
+                      Document Number
+                    </label>
+                    <input
+                      id="kyc-docnum"
+                      type="password"
+                      value={documentNumber}
+                      onChange={(e) => setDocumentNumber(e.target.value)}
+                      placeholder="A12345678"
+                      className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div>
                 <label htmlFor="kyc-dob" className="block text-sm font-medium text-slate-700">
@@ -356,7 +549,7 @@ export function KycPage() {
                   ) : (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <p className="text-xs text-slate-600">
-                        Use your device camera to capture a live selfie for Dojah facial liveness verification.
+                        Use your device camera to capture a live selfie for facial liveness verification.
                       </p>
                       <button
                         type="button"
@@ -378,7 +571,7 @@ export function KycPage() {
                   className="px-6 py-2.5 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg transition-colors"
                 >
                   {submitting
-                    ? 'Verifying with Dojah...'
+                    ? 'Submitting KYC...'
                     : data.status === 'verified'
                       ? 'KYC Verified'
                       : 'Submit KYC Verification'}

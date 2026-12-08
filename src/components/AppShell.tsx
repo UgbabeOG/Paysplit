@@ -22,7 +22,7 @@ const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/rules', label: 'Allocation Rules', icon: Split },
   { to: '/beneficiaries', label: 'Beneficiaries', icon: Users },
-  { to: '/savings', label: 'Savings Wallet', icon: Wallet },
+  { to: '/savings', label: 'Wallets', icon: Wallet },
   { to: '/cycles', label: 'Salary Cycles', icon: CalendarClock },
   { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
   { to: '/statements', label: 'Statements', icon: FileSpreadsheet },
@@ -186,6 +186,16 @@ export function StatusText({ status }: { status: string }) {
   const normalized = status.toLowerCase();
   let color = 'text-slate-600';
   let label = status.replaceAll('_', ' ');
+  if (normalized === 'unverified') {
+    label = 'Not Started';
+  } else if (normalized === 'requires_review') {
+    label = 'Action Required';
+  } else if (normalized === 'reverification_required') {
+    label = 'Re-verification Required';
+  } else if (normalized === 'pending') {
+    label = 'Pending Review';
+  }
+
   if (
     normalized === 'verified' ||
     normalized === 'completed' ||
@@ -196,13 +206,20 @@ export function StatusText({ status }: { status: string }) {
     color = 'text-[#16A34A]';
   } else if (
     normalized === 'pending' ||
+    normalized === 'in_progress' ||
     normalized === 'processing' ||
     normalized === 'partially_completed' ||
     normalized === 'requires_review' ||
-    normalized === 'submitted'
+    normalized === 'submitted' ||
+    normalized === 'skipped_insufficient_funds'
   ) {
     color = 'text-[#D97706]';
-  } else if (normalized === 'failed' || normalized === 'rejected' || normalized === 'reversed') {
+  } else if (
+    normalized === 'failed' ||
+    normalized === 'rejected' ||
+    normalized === 'reversed' ||
+    normalized === 'reverification_required'
+  ) {
     color = 'text-[#DC2626]';
   }
 

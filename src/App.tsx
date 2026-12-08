@@ -3,7 +3,13 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PaySplitAuthProvider, usePaySplitAuth } from './lib/authContext.tsx';
 import { LandingPage } from './pages/LandingPage.tsx';
-import { LoginPage, OnboardingPage, RegisterPage } from './pages/AuthPages.tsx';
+import {
+  ForgotPasswordPage,
+  LoginPage,
+  OnboardingPage,
+  RegisterPage,
+  ResetPasswordPage,
+} from './pages/AuthPages.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { KycPage } from './pages/KycPage.tsx';
 import { SalarySettingsPage } from './pages/SalarySettingsPage.tsx';
@@ -21,6 +27,7 @@ import {
   NotificationsPage,
   ProfileSettingsPage,
 } from './pages/NotificationsAndProfilePages.tsx';
+import { AdminPage } from './pages/AdminPage.tsx';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -55,6 +62,9 @@ export default function App() {
             <Route path="/" element={<LandingPage />} />
             <Route path="/login/*" element={<LoginPage />} />
             <Route path="/register/*" element={<RegisterPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
+            <Route path="/admin/*" element={<AdminPage />} />
 
             <Route
               path="/onboarding"

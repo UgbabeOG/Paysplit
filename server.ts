@@ -7,20 +7,28 @@ import { createPaySplitApp } from './src/server/app.ts';
 import { PaystackProvider } from './src/server/providers/paystack.ts';
 import { DojahKycProvider } from './src/server/providers/dojah.ts';
 import { NotificationService } from './src/server/providers/resend.ts';
+import { SalarySplitService } from './src/server/domain/salarySplitService.ts';
+import { BackgroundWorker } from './src/server/domain/backgroundWorker.ts';
+import { assertProductionSecrets } from './src/server/utils/crypto.ts';
 import { logger } from './src/server/utils/logger.ts';
 
 async function startServer() {
+  assertProductionSecrets();
+
   const port = Number(process.env.PORT || 3000);
   const db = await createDatabase();
   const paymentProvider = new PaystackProvider();
   const kycProvider = new DojahKycProvider();
   const notifications = new NotificationService(db);
+  const splitService = new SalarySplitService(db, paymentProvider, notifications);
+  const worker = new BackgroundWorker(db, splitService, paymentProvider, notifications);
 
   const app = createPaySplitApp({
     db,
     paymentProvider,
     kycProvider,
     notifications,
+    splitService,
   });
 
   const isProd = process.env.NODE_ENV === 'production';
@@ -45,10 +53,12 @@ async function startServer() {
       databaseMode: db.mode,
       env: isProd ? 'production' : 'development',
     });
+    worker.start(Number(process.env.WORKER_INTERVAL_MS || 30_000));
   });
 
   const shutdown = async (signal: string) => {
     logger.info('paysplit_server_shutting_down', { signal });
+    await worker.stop();
     server.close(async () => {
       await db.close();
       process.exit(0);

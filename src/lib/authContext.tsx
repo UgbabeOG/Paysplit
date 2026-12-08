@@ -19,6 +19,8 @@ export interface SessionUser {
   firstName: string;
   lastName: string;
   phone?: string;
+  country?: string;
+  emailVerified?: boolean;
 }
 
 interface AuthContextValue {
@@ -34,6 +36,7 @@ interface AuthContextValue {
     firstName: string;
     lastName: string;
     phone?: string;
+    country?: string;
   }) => Promise<void>;
   logout: () => Promise<void>;
 }

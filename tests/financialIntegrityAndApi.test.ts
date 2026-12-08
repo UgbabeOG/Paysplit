@@ -7,12 +7,15 @@ import { createPaySplitApp } from '../src/server/app.ts';
 import { DojahKycProvider } from '../src/server/providers/dojah.ts';
 import { NotificationService } from '../src/server/providers/resend.ts';
 import { reconcileUserBalances } from '../src/server/domain/ledgerService.ts';
+import { SalarySplitService } from '../src/server/domain/salarySplitService.ts';
+import { BackgroundWorker } from '../src/server/domain/backgroundWorker.ts';
 import {
   type BankOption,
   type DedicatedAccountInput,
   type DedicatedAccountResult,
   type InitiateTransferInput,
   type PaymentProvider,
+  type ResolvedBankAccount,
   type TransferRecipientInput,
   type TransferRecipientResult,
   type TransferStatusResult,
@@ -35,6 +38,14 @@ class TestPaymentProvider implements PaymentProvider {
 
   async listBanks(): Promise<BankOption[]> {
     return [{ name: 'GTBank', code: '058' }];
+  }
+
+  async resolveBankAccount(accountNumber: string, bankCode: string): Promise<ResolvedBankAccount> {
+    return {
+      accountNumber,
+      accountName: 'RESOLVED TEST ACCOUNT',
+      bankCode,
+    };
   }
 
   async createDedicatedAccount(input: DedicatedAccountInput): Promise<DedicatedAccountResult> {
@@ -140,6 +151,7 @@ async function startTestHarness() {
   return {
     db,
     paymentProvider,
+    notifications,
     baseUrl,
     async close() {
       await new Promise<void>((r) => server.close(() => r()));
@@ -176,7 +188,32 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     const userA = await registerUser(h.baseUrl, 'ada@example.com');
     const userB = await registerUser(h.baseUrl, 'chidi@example.com');
 
-    // 3. Create dedicated collection account for User A
+    // 3. Dedicated collection account creation MUST be blocked until KYC is verified
+    const blockedDvaRes = await fetch(`${h.baseUrl}/api/v1/collection-accounts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userA.token}` },
+    });
+    assert.equal(blockedDvaRes.status, 403);
+    assert.equal(((await blockedDvaRes.json()) as { code: string }).code, 'KYC_NOT_VERIFIED');
+
+    // Verify User A KYC temporarily so collection account can be provisioned, disable auto-split initially
+    await h.db.query(
+      `INSERT INTO kyc_records (user_id, status, liveness_status, verified_at)
+       VALUES ($1, 'verified', 'passed', NOW())
+       ON CONFLICT (user_id) DO UPDATE SET status = 'verified', verified_at = NOW()`,
+      [userA.user.id],
+    );
+    await fetch(`${h.baseUrl}/api/v1/salary-profile`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${userA.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employerName: 'Talent Nation',
+        expectedSalaryKobo: 60_000_000,
+        payDayOfMonth: 25,
+        autoSplitEnabled: false,
+      }),
+    });
+
     const dvaRes = await fetch(`${h.baseUrl}/api/v1/collection-accounts`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${userA.token}` },
@@ -189,6 +226,7 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       headers: { Authorization: `Bearer ${userA.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: 'Mother',
+        category: 'Family',
         relationship: 'Mother',
         bankCode: '058',
         bankName: 'GTBank',
@@ -196,13 +234,15 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       }),
     });
     assert.equal(ben1Res.status, 201);
-    const ben1 = ((await ben1Res.json()) as { beneficiary: { id: string } }).beneficiary;
+    const ben1 = ((await ben1Res.json()) as { beneficiary: { id: string; isVerified: boolean } }).beneficiary;
+    assert.equal(ben1.isVerified, true);
 
     const ben2Res = await fetch(`${h.baseUrl}/api/v1/beneficiaries`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${userA.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: 'Brother',
+        category: 'Family',
         relationship: 'Brother',
         bankCode: '058',
         bankName: 'GTBank',
@@ -344,10 +384,17 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     });
     const cycles = ((await cyclesRes.json()) as { cycles: Array<{ id: string; status: string }> }).cycles;
     assert.equal(cycles.length, 1);
-    assert.equal(cycles[0].status, 'received'); // Auto-split blocked because KYC is unverified!
+    assert.equal(cycles[0].status, 'received'); // Auto-split off initially
 
     // 9. Security: Direct API disbursement attempts MUST be blocked with 403 across ALL non-verified KYC states
-    for (const kycState of ['unverified', 'pending', 'requires_review', 'rejected']) {
+    for (const kycState of [
+      'unverified',
+      'in_progress',
+      'pending',
+      'requires_review',
+      'rejected',
+      'reverification_required',
+    ]) {
       await h.db.query(`UPDATE kyc_records SET status = $1 WHERE user_id = $2`, [kycState, userA.user.id]);
       const blockedSplit = await fetch(`${h.baseUrl}/api/v1/salary-cycles/${cycles[0].id}/process`, {
         method: 'POST',
@@ -359,10 +406,43 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       assert.equal(h.paymentProvider.transferCalls.length, 0);
     }
 
-    // 10. Simulate KYC verified in DB (as Dojah webhook would) and test partial completion + retry!
+    // 9b. Incoming DVA webhook while user KYC is non-verified must NOT credit ledger
+    h.paymentProvider.verifiedPayments.set('SAL_BLOCKED_KYC', {
+      reference: 'SAL_BLOCKED_KYC',
+      amountKobo: 10_000_000,
+      currency: 'NGN',
+      status: 'success',
+      channel: 'dedicated_nuban',
+      senderName: 'Blocked Employer',
+      senderBank: 'Zenith Bank',
+      receiverAccountNumber: '9930000902',
+      paidAt: new Date().toISOString(),
+    });
+    const blockedWhPayload = JSON.stringify({
+      event: 'charge.success',
+      data: { id: 5099, reference: 'SAL_BLOCKED_KYC', amount: 10_000_000 },
+    });
+    const blockedWhSig = crypto
+      .createHmac('sha512', h.paymentProvider.webhookSecret)
+      .update(blockedWhPayload)
+      .digest('hex');
+    const blockedWhRes = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': blockedWhSig },
+      body: blockedWhPayload,
+    });
+    assert.equal(blockedWhRes.status, 200);
+    assert.equal(((await blockedWhRes.json()) as { status?: string }).status, 'ignored');
+
+    // 10. Simulate KYC verified in DB and enable autoSplitEnabled, then test partial completion + retry!
     await h.db.query(`UPDATE kyc_records SET status = 'verified', verified_at = NOW() WHERE user_id = $1`, [
       userA.user.id,
     ]);
+    await fetch(`${h.baseUrl}/api/v1/salary-profile`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${userA.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoSplitEnabled: true }),
+    });
 
     // Fail Brother's transfer on first attempt while Mother & Savings succeed
     h.paymentProvider.failForRecipient.add('RCP_0987654321');
@@ -373,7 +453,12 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     assert.equal(partialRes.status, 200);
     const partialBody = (await partialRes.json()) as {
       cycleStatus: string;
-      reconciliation: { equationBalanced: boolean; entriesBalanced: boolean; savingsKobo: number; allocationClearingKobo: number };
+      reconciliation: {
+        equationBalanced: boolean;
+        entriesBalanced: boolean;
+        savingsKobo: number;
+        allocationClearingKobo: number;
+      };
     };
     assert.equal(partialBody.cycleStatus, 'partially_completed');
     assert.equal(partialBody.reconciliation.equationBalanced, true);
@@ -421,6 +506,7 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     const dashBody = (await dashRes.json()) as {
       balances: {
         totalIncomingSalaryKobo: number;
+        periodSalaryReceivedKobo: number;
         collectionAccountBalanceKobo: number;
         savingsBalanceKobo: number;
         totalDistributedKobo: number;
@@ -428,6 +514,7 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       };
     };
     assert.equal(dashBody.balances.totalIncomingSalaryKobo, 60_000_000);
+    assert.equal(dashBody.balances.periodSalaryReceivedKobo, 60_000_000);
     assert.equal(dashBody.balances.collectionAccountBalanceKobo, 29_000_000);
     assert.equal(dashBody.balances.savingsBalanceKobo, 20_000_000);
     assert.equal(dashBody.balances.totalDistributedKobo, 31_000_000);
@@ -450,6 +537,7 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       amountKobo: 30_000_000,
       currency: 'NGN',
       status: 'success',
+      channel: 'dedicated_nuban',
       senderName: 'Talent Nation Payroll',
       senderBank: 'Zenith Bank',
       receiverAccountNumber: '9930000902',
@@ -484,7 +572,7 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     });
     assert.ok(h.paymentProvider.verifyTransferCalls.length >= 1);
 
-    // 14. Reversal of failed transfer back to collection balance
+    // 14. Reversal of failed transfer back to collection balance + cycle recomputation
     const txs = ((await (await fetch(`${h.baseUrl}/api/v1/transactions?status=failed`, {
       headers: { Authorization: `Bearer ${userA.token}` },
     })).json()) as { transactions: Array<{ id: string }> }).transactions;
@@ -500,6 +588,650 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     assert.equal(finalReconcile.equationBalanced, true);
     assert.equal(finalReconcile.entriesBalanced, true);
     assert.equal(finalReconcile.allocationClearingKobo, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test('covers email verification, international KYC, beneficiary resolution, multi-wallet withdrawal, max-1-rule, insufficient-funds skip, and admin isolation', async () => {
+  const h = await startTestHarness();
+
+  try {
+    // 1. Register international user with country = GB
+    const regRes = await fetch(`${h.baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'intl@example.com',
+        password: 'StrongPassword123!',
+        firstName: 'Tolu',
+        lastName: 'Ade',
+        phone: '+447700900123',
+        country: 'GB',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regBody = (await regRes.json()) as {
+      token: string;
+      user: { id: string; country: string; emailVerified: boolean };
+    };
+    assert.equal(regBody.user.country, 'GB');
+    assert.equal(regBody.user.emailVerified, false);
+
+    // 2. Verify 6-digit email code delivered in sandbox Notification Centre
+    const notifRes = await fetch(`${h.baseUrl}/api/v1/notifications`, {
+      headers: { Authorization: `Bearer ${regBody.token}` },
+    });
+    const notifs = ((await notifRes.json()) as { notifications: Array<{ message: string }> }).notifications;
+    const codeMatch = notifs[0]?.message.match(/\b(\d{6})\b/);
+    assert.ok(codeMatch?.[1], 'Expected 6-digit verification code in notification message');
+
+    const verifyRes = await fetch(`${h.baseUrl}/api/v1/auth/verify-email`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: codeMatch[1] }),
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal(((await verifyRes.json()) as { emailVerified: boolean }).emailVerified, true);
+
+    // 3. Submit International KYC -> pending (202)
+    const intlKycRes = await fetch(`${h.baseUrl}/api/v1/kyc/initiate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kycRegion: 'INTL',
+        country: 'GB',
+        documentType: 'passport',
+        documentNumber: 'P98765432',
+        dob: '1994-06-15',
+        selfieBase64: 'data:image/jpeg;base64,' + 'A'.repeat(64),
+      }),
+    });
+    assert.equal(intlKycRes.status, 202);
+    assert.equal(((await intlKycRes.json()) as { status: string }).status, 'pending');
+
+    // Provisioning collection account before KYC approval must be blocked (403)
+    const blockedDva = await fetch(`${h.baseUrl}/api/v1/collection-accounts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}` },
+    });
+    assert.equal(blockedDva.status, 403);
+
+    // 4. Verify beneficiary account resolution & save categorized beneficiary
+    const resolveRes = await fetch(`${h.baseUrl}/api/v1/beneficiaries/resolve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountNumber: '1122334455', bankCode: '058' }),
+    });
+    assert.equal(resolveRes.status, 200);
+    const resolved = ((await resolveRes.json()) as { resolved: { accountName: string } }).resolved;
+    assert.equal(resolved.accountName, 'RESOLVED TEST ACCOUNT');
+
+    const benRes = await fetch(`${h.baseUrl}/api/v1/beneficiaries`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Family Account',
+        category: 'Family',
+        bankCode: '058',
+        bankName: 'GTBank',
+        accountNumber: '1122334455',
+        accountName: resolved.accountName,
+      }),
+    });
+    assert.equal(benRes.status, 201);
+    const ben = ((await benRes.json()) as { beneficiary: { id: string } }).beneficiary;
+
+    // 5. Create second internal wallet with category and enforce max 1 rule per destination (409)
+    const wallet2Res = await fetch(`${h.baseUrl}/api/v1/wallets`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Rent Vault', category: 'Rent', targetKobo: 0 }),
+    });
+    assert.equal(wallet2Res.status, 201);
+    const wallet2 = ((await wallet2Res.json()) as { wallet: { id: string; category: string } }).wallet;
+    assert.equal(wallet2.category, 'Rent');
+
+    const r1Res = await fetch(`${h.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Rent Vault 60k',
+        destinationType: 'savings',
+        savingsWalletId: wallet2.id,
+        ruleType: 'fixed',
+        fixedAmountKobo: 6_000_000,
+        priority: 1,
+      }),
+    });
+    assert.equal(r1Res.status, 201);
+
+    // Duplicate rule for same wallet must return 409 Conflict with existingRuleId
+    const dupWalletRule = await fetch(`${h.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Duplicate Wallet Rule',
+        destinationType: 'savings',
+        savingsWalletId: wallet2.id,
+        ruleType: 'fixed',
+        fixedAmountKobo: 1_000_000,
+        priority: 2,
+      }),
+    });
+    assert.equal(dupWalletRule.status, 409);
+    const dupWalletBody = (await dupWalletRule.json()) as { code: string; existingRuleId: string };
+    assert.equal(dupWalletBody.code, 'RULE_EXISTS_FOR_DESTINATION');
+    assert.ok(dupWalletBody.existingRuleId);
+
+    const r2Res = await fetch(`${h.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Family 80k',
+        destinationType: 'beneficiary',
+        beneficiaryId: ben.id,
+        ruleType: 'fixed',
+        fixedAmountKobo: 8_000_000,
+        priority: 2,
+      }),
+    });
+    assert.equal(r2Res.status, 201);
+
+    // Duplicate rule for same beneficiary must return 409 Conflict
+    const dupBenRule = await fetch(`${h.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Duplicate Ben Rule',
+        destinationType: 'beneficiary',
+        beneficiaryId: ben.id,
+        ruleType: 'fixed',
+        fixedAmountKobo: 500_000,
+        priority: 3,
+      }),
+    });
+    assert.equal(dupBenRule.status, 409);
+
+    // 6. Isolated Admin Bootstrap + Auth Separation checks
+    const userOnAdminRes = await fetch(`${h.baseUrl}/api/v1/admin/users`, {
+      headers: { Authorization: `Bearer ${regBody.token}` },
+    });
+    assert.equal(userOnAdminRes.status, 403);
+
+    const bootRes = await fetch(`${h.baseUrl}/api/v1/admin/bootstrap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'compliance@paysplit.local',
+        password: 'AdminPassword123!',
+        displayName: 'Lead Compliance',
+      }),
+    });
+    assert.equal(bootRes.status, 201);
+    const adminToken = ((await bootRes.json()) as { token: string }).token;
+
+    // Admin token MUST NOT work on user endpoints
+    const adminOnUserRes = await fetch(`${h.baseUrl}/api/v1/dashboard`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(adminOnUserRes.status, 401);
+
+    // Test pay-in for pending KYC user MUST be blocked with 403 KYC_NOT_VERIFIED
+    const blockedPayin = await fetch(`${h.baseUrl}/api/v1/admin/users/${regBody.user.id}/test-payin`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amountKobo: 10_000_000 }),
+    });
+    assert.equal(blockedPayin.status, 403);
+    assert.equal(((await blockedPayin.json()) as { code: string }).code, 'KYC_NOT_VERIFIED');
+
+    // 7. Admin approves International KYC -> user provisions DVA -> Admin executes ₦100,000 pay-in
+    const approveRes = await fetch(`${h.baseUrl}/api/v1/admin/users/${regBody.user.id}/kyc`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'verified' }),
+    });
+    assert.equal(approveRes.status, 200);
+
+    const dvaRes = await fetch(`${h.baseUrl}/api/v1/collection-accounts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}` },
+    });
+    assert.equal(dvaRes.status, 201);
+
+    const payinRes = await fetch(`${h.baseUrl}/api/v1/admin/users/${regBody.user.id}/test-payin`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amountKobo: 10_000_000, triggerAutoSplit: true }),
+    });
+    assert.equal(payinRes.status, 201);
+    const payinBody = (await payinRes.json()) as {
+      salaryCycleId: string;
+      reconciliation: { collectionKobo: number; savingsKobo: number; equationBalanced: boolean };
+    };
+    assert.equal(payinBody.reconciliation.savingsKobo, 6_000_000);
+    assert.equal(payinBody.reconciliation.collectionKobo, 4_000_000);
+    assert.equal(payinBody.reconciliation.equationBalanced, true);
+
+    const cycleDetail = (await (await fetch(`${h.baseUrl}/api/v1/salary-cycles/${payinBody.salaryCycleId}`, {
+      headers: { Authorization: `Bearer ${regBody.token}` },
+    })).json()) as { allocations: Array<{ ruleName: string; status: string; skipReason?: string }> };
+    const skippedAlloc = cycleDetail.allocations.find((a) => a.ruleName === 'Family 80k');
+    assert.equal(skippedAlloc?.status, 'skipped_insufficient_funds');
+    assert.ok(skippedAlloc?.skipReason?.length);
+
+    // 8. Move ₦20,000 (2_000_000 kobo) from Rent Vault back to salary collection account
+    const withdrawRes = await fetch(`${h.baseUrl}/api/v1/wallets/${wallet2.id}/withdraw`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amountKobo: 2_000_000 }),
+    });
+    assert.equal(withdrawRes.status, 200);
+    const withdrawBody = (await withdrawRes.json()) as {
+      wallet: { balanceKobo: number };
+      reconciliation: {
+        collectionKobo: number;
+        savingsKobo: number;
+        equationBalanced: boolean;
+        entriesBalanced: boolean;
+      };
+    };
+    assert.equal(withdrawBody.wallet.balanceKobo, 4_000_000);
+    assert.equal(withdrawBody.reconciliation.savingsKobo, 4_000_000);
+    assert.equal(withdrawBody.reconciliation.collectionKobo, 6_000_000);
+    assert.equal(withdrawBody.reconciliation.equationBalanced, true);
+    assert.equal(withdrawBody.reconciliation.entriesBalanced, true);
+
+    // 9. Withdrawal blocked if KYC changes to reverification_required
+    const reverRes = await fetch(`${h.baseUrl}/api/v1/admin/users/${regBody.user.id}/kyc`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'reverification_required', rejectionReason: 'Expired passport' }),
+    });
+    assert.equal(reverRes.status, 200);
+
+    const blockedWithdraw = await fetch(`${h.baseUrl}/api/v1/wallets/${wallet2.id}/withdraw`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regBody.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amountKobo: 1_000_000 }),
+    });
+    assert.equal(blockedWithdraw.status, 403);
+    assert.equal(((await blockedWithdraw.json()) as { code: string }).code, 'KYC_NOT_VERIFIED');
+  } finally {
+    await h.close();
+  }
+});
+
+test('covers concurrent split execution, NG BVN/NIN choice, full rule edit, destination delete guard, PDFs, export, password reset, worker, and admin KPIs/profile', async () => {
+  const h = await startTestHarness();
+
+  try {
+    // 1. Register user and verify BVN-only & NIN-only validation paths
+    const u = await registerUser(h.baseUrl, 'prd@example.com');
+
+    const bvnOnlyKyc = await fetch(`${h.baseUrl}/api/v1/kyc/initiate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kycRegion: 'NG',
+        ngIdType: 'bvn',
+        bvn: '22222222222',
+        dob: '1992-03-10',
+        selfieBase64: 'data:image/jpeg;base64,' + 'A'.repeat(64),
+      }),
+    });
+    assert.equal(bvnOnlyKyc.status, 202);
+    const bvnBody = (await bvnOnlyKyc.json()) as { status: string; ngIdType: string };
+    assert.equal(bvnBody.ngIdType, 'bvn');
+    assert.equal(bvnBody.status, 'pending');
+
+    const ninOnlyKyc = await fetch(`${h.baseUrl}/api/v1/kyc/initiate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kycRegion: 'NG',
+        ngIdType: 'nin',
+        nin: '70123456789',
+        dob: '1992-03-10',
+        selfieBase64: 'data:image/jpeg;base64,' + 'B'.repeat(64),
+      }),
+    });
+    assert.equal(ninOnlyKyc.status, 202);
+    const ninBody = (await ninOnlyKyc.json()) as { ngIdType: string };
+    assert.equal(ninBody.ngIdType, 'nin');
+
+    // Verify KYC directly for split concurrency & PDF tests
+    await h.db.query(`UPDATE kyc_records SET status = 'verified', verified_at = NOW() WHERE user_id = $1`, [u.user.id]);
+    const dvaRes = await fetch(`${h.baseUrl}/api/v1/collection-accounts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u.token}` },
+    });
+    assert.equal(dvaRes.status, 201);
+
+    // 2. Create beneficiary + rule, test PUT /rules/:id validation & full edit + DESTINATION_IN_USE guard
+    const benRes = await fetch(`${h.baseUrl}/api/v1/beneficiaries`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Landlord',
+        category: 'Rent',
+        bankCode: '058',
+        bankName: 'GTBank',
+        accountNumber: '2233445566',
+      }),
+    });
+    assert.equal(benRes.status, 201);
+    const benId = ((await benRes.json()) as { beneficiary: { id: string } }).beneficiary.id;
+
+    const ruleRes = await fetch(`${h.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Rent Rule',
+        destinationType: 'beneficiary',
+        beneficiaryId: benId,
+        ruleType: 'fixed',
+        fixedAmountKobo: 5_000_000,
+        priority: 1,
+      }),
+    });
+    assert.equal(ruleRes.status, 201);
+    const ruleId = ((await ruleRes.json()) as { rule: { id: string } }).rule.id;
+
+    // Priority > 10 rejected
+    const badPrio = await fetch(`${h.baseUrl}/api/v1/rules/${ruleId}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ priority: 15 }),
+    });
+    assert.equal(badPrio.status, 400);
+
+    // Edit rule from fixed to percentage (25%) with priority 2
+    const editRuleRes = await fetch(`${h.baseUrl}/api/v1/rules/${ruleId}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Rent 25%',
+        ruleType: 'percentage',
+        percentageBps: 2500,
+        priority: 2,
+      }),
+    });
+    assert.equal(editRuleRes.status, 200);
+    const updatedRule = ((await editRuleRes.json()) as { rule: { ruleType: string; percentageBps: number; priority: number } }).rule;
+    assert.equal(updatedRule.ruleType, 'percentage');
+    assert.equal(updatedRule.percentageBps, 2500);
+    assert.equal(updatedRule.priority, 2);
+
+    // Attempting to delete beneficiary linked to rule without ?force=true returns 409 DESTINATION_IN_USE
+    const delGuard = await fetch(`${h.baseUrl}/api/v1/beneficiaries/${benId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${u.token}` },
+    });
+    assert.equal(delGuard.status, 409);
+    assert.equal(((await delGuard.json()) as { code: string }).code, 'DESTINATION_IN_USE');
+
+    // Create disposable second beneficiary + rule and confirm ?force=true deletes both
+    const ben2Res = await fetch(`${h.baseUrl}/api/v1/beneficiaries`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Temp Friend',
+        category: 'Personal',
+        bankCode: '058',
+        bankName: 'GTBank',
+        accountNumber: '3344556677',
+      }),
+    });
+    const ben2Id = ((await ben2Res.json()) as { beneficiary: { id: string } }).beneficiary.id;
+    await fetch(`${h.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Temp Rule',
+        destinationType: 'beneficiary',
+        beneficiaryId: ben2Id,
+        ruleType: 'fixed',
+        fixedAmountKobo: 100_000,
+        priority: 3,
+      }),
+    });
+    const forceDel = await fetch(`${h.baseUrl}/api/v1/beneficiaries/${ben2Id}?force=true`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${u.token}` },
+    });
+    assert.equal(forceDel.status, 200);
+
+    // 3. Concurrency safety: fire two simultaneous POST /salary-cycles/:id/process calls
+    await fetch(`${h.baseUrl}/api/v1/salary-profile`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employerName: 'Concurrent Corp',
+        expectedSalaryKobo: 40_000_000,
+        payDayOfMonth: new Date().getUTCDate(),
+        autoSplitEnabled: false,
+      }),
+    });
+
+    h.paymentProvider.verifiedPayments.set('SAL_CONC_1', {
+      reference: 'SAL_CONC_1',
+      amountKobo: 40_000_000,
+      currency: 'NGN',
+      status: 'success',
+      channel: 'dedicated_nuban',
+      senderName: 'Concurrent Corp',
+      senderBank: 'GTBank',
+      receiverAccountNumber: '9930000902',
+      paidAt: new Date().toISOString(),
+    });
+    const concWhPayload = JSON.stringify({
+      event: 'charge.success',
+      data: { id: 9001, reference: 'SAL_CONC_1', amount: 40_000_000 },
+    });
+    const concWhSig = crypto
+      .createHmac('sha512', h.paymentProvider.webhookSecret)
+      .update(concWhPayload)
+      .digest('hex');
+    await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': concWhSig },
+      body: concWhPayload,
+    });
+    const concCycleId = (
+      (await (await fetch(`${h.baseUrl}/api/v1/salary-cycles`, {
+        headers: { Authorization: `Bearer ${u.token}` },
+      })).json()) as { cycles: Array<{ id: string }> }
+    ).cycles[0].id;
+
+    const [p1, p2] = await Promise.all([
+      fetch(`${h.baseUrl}/api/v1/salary-cycles/${concCycleId}/process`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${u.token}` },
+      }),
+      fetch(`${h.baseUrl}/api/v1/salary-cycles/${concCycleId}/process`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${u.token}` },
+      }),
+    ]);
+    assert.equal(p1.status, 200);
+    assert.equal(p2.status, 200);
+    assert.equal(h.paymentProvider.transferCalls.length, 1); // Exactly ONE transfer ever executed!
+
+    const rec = await h.db.transaction((c) => reconcileUserBalances(c, u.user.id));
+    assert.equal(rec.externalDisbursementKobo, 10_000_000); // 25% of 400k = 100k
+    assert.equal(rec.collectionKobo, 30_000_000);
+    assert.equal(rec.equationBalanced, true);
+
+    // 4. Transaction search/pagination + PDF receipt & PDF statement downloads + personal data export
+    const txSearchRes = await fetch(`${h.baseUrl}/api/v1/transactions?q=Landlord&limit=5&offset=0`, {
+      headers: { Authorization: `Bearer ${u.token}` },
+    });
+    assert.equal(txSearchRes.status, 200);
+    const txSearchBody = (await txSearchRes.json()) as {
+      transactions: Array<{ id: string }>;
+      total: number;
+      limit: number;
+      offset: number;
+    };
+    assert.equal(txSearchBody.limit, 5);
+    assert.equal(txSearchBody.offset, 0);
+    assert.ok(txSearchBody.total >= 1);
+
+    const receiptPdfRes = await fetch(
+      `${h.baseUrl}/api/v1/transactions/${txSearchBody.transactions[0].id}/receipt?format=pdf`,
+      { headers: { Authorization: `Bearer ${u.token}` } },
+    );
+    assert.equal(receiptPdfRes.status, 200);
+    assert.equal(receiptPdfRes.headers.get('content-type'), 'application/pdf');
+    const receiptPdfBytes = new Uint8Array(await receiptPdfRes.arrayBuffer());
+    assert.equal(new TextDecoder().decode(receiptPdfBytes.slice(0, 5)), '%PDF-');
+
+    const stmtPdfRes = await fetch(`${h.baseUrl}/api/v1/statements?format=pdf`, {
+      headers: { Authorization: `Bearer ${u.token}` },
+    });
+    assert.equal(stmtPdfRes.status, 200);
+    assert.equal(stmtPdfRes.headers.get('content-type'), 'application/pdf');
+    const stmtPdfBytes = new Uint8Array(await stmtPdfRes.arrayBuffer());
+    assert.equal(new TextDecoder().decode(stmtPdfBytes.slice(0, 5)), '%PDF-');
+
+    const exportRes = await fetch(`${h.baseUrl}/api/v1/me/export`, {
+      headers: { Authorization: `Bearer ${u.token}` },
+    });
+    assert.equal(exportRes.status, 200);
+    const exportBody = (await exportRes.json()) as { profile: { email: string }; transactions: unknown[] };
+    assert.equal(exportBody.profile.email, 'prd@example.com');
+    assert.ok(exportBody.transactions.length >= 2);
+
+    // 5. Failed webhook retry path
+    await h.db.query(
+      `INSERT INTO webhook_events (provider, provider_event_id, event_type, signature_valid, payload, status)
+       VALUES ('paystack', 'charge.success:SAL_RETRY_WH', 'charge.success', TRUE, '{}'::jsonb, 'failed')`,
+    );
+    h.paymentProvider.verifiedPayments.set('SAL_RETRY_WH', {
+      reference: 'SAL_RETRY_WH',
+      amountKobo: 5_000_000,
+      currency: 'NGN',
+      status: 'success',
+      channel: 'dedicated_nuban',
+      senderName: 'Retry Employer',
+      senderBank: 'GTBank',
+      receiverAccountNumber: '9930000902',
+      paidAt: new Date().toISOString(),
+    });
+    const retryWhPayload = JSON.stringify({
+      event: 'charge.success',
+      data: { id: 9002, reference: 'SAL_RETRY_WH', amount: 5_000_000 },
+    });
+    const retryWhSig = crypto
+      .createHmac('sha512', h.paymentProvider.webhookSecret)
+      .update(retryWhPayload)
+      .digest('hex');
+    const retryWhRes = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': retryWhSig },
+      body: retryWhPayload,
+    });
+    assert.equal(retryWhRes.status, 200);
+    const retryWhBody = (await retryWhRes.json()) as { duplicate?: boolean };
+    assert.equal(retryWhBody.duplicate, undefined);
+
+    // 6. BackgroundWorker tick runs payday notifications without inventing salary cycles
+    const splitService = new SalarySplitService(h.db, h.paymentProvider, h.notifications);
+    const worker = new BackgroundWorker(h.db, splitService, h.paymentProvider, h.notifications);
+    const cyclesBeforeWorker = (await h.db.query<{ cnt: string }>(`SELECT COUNT(*) AS cnt FROM salary_cycles`)).rows[0].cnt;
+    await worker.runMaintenanceTick();
+    const cyclesAfterWorker = (await h.db.query<{ cnt: string }>(`SELECT COUNT(*) AS cnt FROM salary_cycles`)).rows[0].cnt;
+    assert.equal(cyclesAfterWorker, cyclesBeforeWorker);
+
+    // 7. Password forgot/reset + logout token_version revocation
+    const forgotRes = await fetch(`${h.baseUrl}/api/v1/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'prd@example.com' }),
+    });
+    assert.equal(forgotRes.status, 200);
+    const forgotBody = (await forgotRes.json()) as { sandboxResetToken: string };
+    assert.ok(forgotBody.sandboxResetToken);
+
+    const resetRes = await fetch(`${h.baseUrl}/api/v1/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'prd@example.com',
+        resetToken: forgotBody.sandboxResetToken,
+        newPassword: 'UpdatedPassword999!',
+      }),
+    });
+    assert.equal(resetRes.status, 200);
+
+    // Old token invalidated via token_version increment
+    const oldTokenMe = await fetch(`${h.baseUrl}/api/v1/me`, {
+      headers: { Authorization: `Bearer ${u.token}` },
+    });
+    assert.equal(oldTokenMe.status, 401);
+
+    const loginNewRes = await fetch(`${h.baseUrl}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'prd@example.com', password: 'UpdatedPassword999!' }),
+    });
+    assert.equal(loginNewRes.status, 200);
+    const newToken = ((await loginNewRes.json()) as { token: string }).token;
+
+    // Logout revokes active session immediately
+    const logoutRes = await fetch(`${h.baseUrl}/api/v1/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${newToken}` },
+    });
+    assert.equal(logoutRes.status, 200);
+    const postLogoutMe = await fetch(`${h.baseUrl}/api/v1/me`, {
+      headers: { Authorization: `Bearer ${newToken}` },
+    });
+    assert.equal(postLogoutMe.status, 401);
+
+    // 8. Admin Overview KPIs, masked beneficiary numbers, admin profile & admin password reset
+    const admBoot = await fetch(`${h.baseUrl}/api/v1/admin/bootstrap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'ops@paysplit.local',
+        password: 'AdminPassword123!',
+        displayName: 'Ops Lead',
+      }),
+    });
+    assert.equal(admBoot.status, 201);
+    const admToken = ((await admBoot.json()) as { token: string }).token;
+
+    const ovRes = await fetch(`${h.baseUrl}/api/v1/admin/overview`, {
+      headers: { Authorization: `Bearer ${admToken}` },
+    });
+    assert.equal(ovRes.status, 200);
+    const ov = ((await ovRes.json()) as { overview: { totalUsers: number; verifiedUsers: number } }).overview;
+    assert.equal(ov.totalUsers, 1);
+    assert.equal(ov.verifiedUsers, 1);
+
+    const detailRes = await fetch(`${h.baseUrl}/api/v1/admin/users/${u.user.id}`, {
+      headers: { Authorization: `Bearer ${admToken}` },
+    });
+    assert.equal(detailRes.status, 200);
+    const detailBody = (await detailRes.json()) as {
+      beneficiaries: Array<{ accountNumberMasked: string; accountNumber?: string }>;
+    };
+    assert.ok(detailBody.beneficiaries[0].accountNumberMasked.endsWith('5566'));
+    assert.equal(detailBody.beneficiaries[0].accountNumber, undefined);
+
+    const updAdmProfile = await fetch(`${h.baseUrl}/api/v1/admin/me`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${admToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: 'Senior Compliance Lead' }),
+    });
+    assert.equal(updAdmProfile.status, 200);
+    assert.equal(
+      ((await updAdmProfile.json()) as { admin: { displayName: string } }).admin.displayName,
+      'Senior Compliance Lead',
+    );
   } finally {
     await h.close();
   }

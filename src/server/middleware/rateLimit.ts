@@ -5,15 +5,27 @@ interface Bucket {
   resetAt: number;
 }
 
+export function getClientIp(req: Request): string {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
 export function createRateLimiter(options: { windowMs: number; maxRequests: number; keyPrefix: string }) {
   const buckets = new Map<string, Bucket>();
 
+  const pruneExpired = (now: number) => {
+    for (const [k, b] of buckets) {
+      if (b.resetAt <= now) {
+        buckets.delete(k);
+      }
+    }
+  };
+
   return (req: Request, res: Response, next: NextFunction) => {
     const now = Date.now();
-    const clientIp =
-      (typeof req.headers['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
-        : req.ip) || 'unknown';
+    if (buckets.size > 2000) {
+      pruneExpired(now);
+    }
+    const clientIp = getClientIp(req);
     const key = `${options.keyPrefix}:${clientIp}`;
 
     const existing = buckets.get(key);
