@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,12 @@ import (
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
 )
+
+type testClerkDirectory struct{}
+
+func (testClerkDirectory) GetUser(context.Context, string) (auth.ClerkUser, error) {
+	return auth.ClerkUser{}, nil
+}
 
 func TestHealthIsLiveWithoutDatabase(t *testing.T) {
 	server := New(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -28,7 +35,7 @@ func TestProtectedProfileRequiresBearerToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), verifier, "pk_test")
+	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), verifier, "pk_test", nil, nil)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 	response := httptest.NewRecorder()
 
@@ -44,7 +51,7 @@ func TestAuthConfigDoesNotReportUnsupportedProvidersAsConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), verifier, "pk_test")
+	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), verifier, "pk_test", testClerkDirectory{}, nil)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/config", nil)
 	response := httptest.NewRecorder()
 

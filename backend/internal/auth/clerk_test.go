@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +69,79 @@ func TestVerifierValidatesSignatureIssuerAudienceAndExpiry(t *testing.T) {
 	invalidSignature := header + "." + payload + "." + base64.RawURLEncoding.EncodeToString(make([]byte, privateKey.Size()))
 	if _, err := verifier.Verify(context.Background(), invalidSignature); err == nil {
 		t.Fatal("Verify() unexpectedly accepted an invalid signature")
+	}
+}
+
+func TestClerkClientLoadsOnlyPrimaryIdentityFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/users/user_123" || r.Header.Get("Authorization") != "Bearer test-secret" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"id":"user_123",
+			"first_name":"Ada",
+			"last_name":"Okafor",
+			"primary_email_address_id":"email_primary",
+			"primary_phone_number_id":"phone_primary",
+			"email_addresses":[
+				{"id":"email_other","email_address":"other@example.test","verification":{"status":"verified"}},
+				{"id":"email_primary","email_address":"ADA@example.test","verification":{"status":"verified"}}
+			],
+			"phone_numbers":[{"id":"phone_primary","phone_number":"+2348000000000"}]
+		}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClerkClient("test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.baseURL = server.URL + "/v1"
+	client.client = server.Client()
+	user, err := client.GetUser(context.Background(), "user_123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.ID != "user_123" || user.Email != "ada@example.test" || !user.EmailVerified ||
+		user.FirstName != "Ada" || user.LastName != "Okafor" || user.Phone != "+2348000000000" {
+		t.Fatalf("GetUser() = %+v, want selected primary user identity", user)
+	}
+}
+
+func TestClerkClientRejectsSubjectMismatchAndMissingPrimaryEmail(t *testing.T) {
+	for _, responseBody := range []string{
+		`{"id":"another_user","primary_email_address_id":"email_1","email_addresses":[{"id":"email_1","email_address":"a@example.test"}]}`,
+		`{"id":"user_123","email_addresses":[{"id":"email_1","email_address":"a@example.test"}]}`,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(responseBody))
+		}))
+		client, err := NewClerkClient("test-secret")
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		client.baseURL = server.URL + "/v1"
+		client.client = server.Client()
+		if _, err := client.GetUser(context.Background(), "user_123"); err == nil {
+			server.Close()
+			t.Fatal("GetUser() accepted an invalid provider identity")
+		}
+		server.Close()
+	}
+}
+
+func TestClerkClientRejectsMalformedPrimaryEmail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"user_123","primary_email_address_id":"email_1","email_addresses":[{"id":"email_1","email_address":"not an email"}]}`))
+	}))
+	defer server.Close()
+	client, _ := NewClerkClient("test-secret")
+	client.baseURL = strings.TrimSuffix(server.URL, "/") + "/v1"
+	client.client = server.Client()
+	if _, err := client.GetUser(context.Background(), "user_123"); err == nil {
+		t.Fatal("GetUser() accepted malformed primary email")
 	}
 }
 
