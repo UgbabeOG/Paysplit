@@ -29,10 +29,13 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   user: SessionUser | null;
   getAccessToken: () => Promise<string | null>;
+  setSessionToken: (token: string) => void;
+  updateSessionUser: (patch: Partial<SessionUser>) => void;
   loginLocal: (email: string, password: string) => Promise<void>;
   registerLocal: (input: {
     email: string;
     password: string;
+    confirmPassword?: string;
     firstName: string;
     lastName: string;
     phone?: string;
@@ -66,6 +69,8 @@ function ClerkAuthBridge({
         }
       : null,
     getAccessToken: async () => (await getToken()) ?? null,
+    setSessionToken: () => undefined,
+    updateSessionUser: () => undefined,
     loginLocal: async () => {
       throw new Error('Use Clerk sign-in component');
     },
@@ -93,6 +98,14 @@ function LocalAuthBridge({
 
   const getAccessToken = useCallback(async () => token, [token]);
 
+  const setSessionToken = useCallback((nextToken: string) => {
+    setToken(nextToken);
+  }, []);
+
+  const updateSessionUser = useCallback((patch: Partial<SessionUser>) => {
+    setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+  }, []);
+
   const loginLocal = useCallback(async (email: string, password: string) => {
     const res = await apiFetch<{ token: string; user: SessionUser }>('/api/v1/auth/login', {
       method: 'POST',
@@ -106,9 +119,11 @@ function LocalAuthBridge({
     async (input: {
       email: string;
       password: string;
+      confirmPassword?: string;
       firstName: string;
       lastName: string;
       phone?: string;
+      country?: string;
     }) => {
       const res = await apiFetch<{ token: string; user: SessionUser }>('/api/v1/auth/register', {
         method: 'POST',
@@ -136,6 +151,8 @@ function LocalAuthBridge({
         isAuthenticated: Boolean(token && user),
         user,
         getAccessToken,
+        setSessionToken,
+        updateSessionUser,
         loginLocal,
         registerLocal,
         logout,

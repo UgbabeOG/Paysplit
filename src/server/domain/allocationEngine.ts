@@ -10,6 +10,8 @@ export interface AllocationRuleInput {
   percentageBps: number | null;
   priority: number;
   isActive: boolean;
+  status?: 'active' | 'paused' | 'draft';
+  destinationCategory?: string;
   destinationActive?: boolean;
   createdAt: string;
 }

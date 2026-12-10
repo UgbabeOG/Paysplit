@@ -1,11 +1,22 @@
-import React, { useState } from 'react';
-import { alertErrorCls, alertSuccessCls, fieldBaseCls, fieldCls, fieldSmCls, labelCls } from '../components/ui.ts';
-import { Link, useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Trash2, Plus, CheckCircle2, Search, AlertTriangle } from 'lucide-react';
-import { AppShell, LoadingRows, StatusText } from '../components/AppShell.tsx';
+import React, { useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Check, Copy, Edit3, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
+import { formatBpsAsPercent, formatDateOnly, formatDateTime, formatNgn } from '../lib/format.ts';
+import { AppShell, LoadingRows, ModalFrame, SearchField, StatusText } from '../components/AppShell.tsx';
+import {
+  alertErrorCls,
+  alertWarningCls,
+  btnDangerCls,
+  btnPrimarySmCls,
+  btnSecondarySmCls,
+  cardCls,
+  cardClsSm,
+  fieldCls,
+  labelXsCls,
+} from '../components/ui.ts';
 
 const BENEFICIARY_CATEGORIES = [
   'Family',
@@ -14,26 +25,79 @@ const BENEFICIARY_CATEGORIES = [
   'Utilities',
   'Education',
   'Bills',
+  'Friends',
+  'Business',
   'Other',
 ] as const;
 
-interface Beneficiary {
+interface BankItem {
+  code: string;
+  name: string;
+}
+
+interface BeneficiaryRecord {
   id: string;
   name: string;
   category: string;
   relationship: string;
+  narration: string;
   bankCode: string;
   bankName: string;
   accountNumber: string;
+  accountNumberMasked: string;
   accountName: string;
   isVerified: boolean;
   isActive: boolean;
   linkedRulesCount?: number;
+  createdAt: string;
 }
 
-interface BankOption {
-  name: string;
-  code: string;
+interface BeneficiaryDetailResponse {
+  beneficiary: BeneficiaryRecord;
+  stats: {
+    totalAllocatedKobo: number;
+    pendingKobo: number;
+    transferCount: number;
+  };
+  linkedRule: {
+    id: string;
+    name: string;
+    ruleType: 'fixed' | 'percentage';
+    fixedAmountKobo: number | null;
+    percentageBps: number | null;
+    priority: number;
+    status: string;
+  } | null;
+  transactions: Array<{
+    id: string;
+    amountKobo: number;
+    status: string;
+    providerReference: string;
+    createdAt: string;
+  }>;
+}
+
+function DestinationTabs({ active }: { active: 'wallets' | 'beneficiaries' }) {
+  return (
+    <div className="inline-flex rounded-xl border border-line bg-surface p-1">
+      <Link
+        to="/savings"
+        className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+          active === 'wallets' ? 'bg-brand-solid text-on-brand' : 'text-ink-2 hover:text-ink'
+        }`}
+      >
+        Wallets
+      </Link>
+      <Link
+        to="/beneficiaries"
+        className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+          active === 'beneficiaries' ? 'bg-brand-solid text-on-brand' : 'text-ink-2 hover:text-ink'
+        }`}
+      >
+        Beneficiary
+      </Link>
+    </div>
+  );
 }
 
 export function BeneficiariesPage() {
@@ -41,244 +105,392 @@ export function BeneficiariesPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
 
-  const [name, setName] = useState('');
-  const [category, setCategory] = useState<string>('Family');
-  const [relationship, setRelationship] = useState('');
+  const [tab, setTab] = useState<'all' | 'active' | 'paused'>('all');
+  const [search, setSearch] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<BeneficiaryRecord | null>(null);
+
   const [bankCode, setBankCode] = useState('058');
   const [accountNumber, setAccountNumber] = useState('');
   const [accountName, setAccountName] = useState('');
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState<(typeof BENEFICIARY_CATEGORIES)[number]>('Family');
+  const [narration, setNarration] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
-  const [resolvedNote, setResolvedNote] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string; linkedRulesCount: number } | null>(
-    null,
-  );
 
-  const banksQuery = useQuery({
-    queryKey: ['banks'],
-    queryFn: async () => {
-      const token = await getAccessToken();
-      return apiFetch<{ banks: BankOption[] }>('/api/v1/banks', { token });
-    },
-  });
+  const [deleteTarget, setDeleteTarget] = useState<BeneficiaryRecord | null>(null);
+  const [forceDeleteNeeded, setForceDeleteNeeded] = useState(false);
 
   const benQuery = useQuery({
     queryKey: ['beneficiaries'],
     queryFn: async () => {
       const token = await getAccessToken();
-      return apiFetch<{ beneficiaries: Beneficiary[] }>('/api/v1/beneficiaries', { token });
+      return apiFetch<{ beneficiaries: BeneficiaryRecord[] }>('/api/v1/beneficiaries', { token });
+    },
+  });
+
+  const banksQuery = useQuery({
+    queryKey: ['banks'],
+    queryFn: async () => {
+      const token = await getAccessToken();
+      return apiFetch<{ banks: BankItem[] }>('/api/v1/banks', { token });
     },
   });
 
   const banks = banksQuery.data?.banks ?? [];
-  const selectedBank = banks.find((b) => b.code === bankCode);
 
-  const handleResolveAccount = async () => {
-    setError(null);
-    setResolvedNote(null);
-    if (!/^\d{10}$/.test(accountNumber)) {
-      setError('Enter a valid 10-digit NUBAN account number before verifying.');
-      return;
-    }
+  const openCreateModal = () => {
+    setEditing(null);
+    setBankCode(banks[0]?.code ?? '058');
+    setAccountNumber('');
+    setAccountName('');
+    setName('');
+    setCategory('Family');
+    setNarration('');
+    setFormError(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (b: BeneficiaryRecord) => {
+    setEditing(b);
+    setBankCode(b.bankCode);
+    setAccountNumber(b.accountNumber);
+    setAccountName(b.accountName);
+    setName(b.name);
+    setCategory((b.category as (typeof BENEFICIARY_CATEGORIES)[number]) || 'Other');
+    setNarration(b.narration || '');
+    setFormError(null);
+    setModalOpen(true);
+  };
+
+  const resolveBankAccount = async (acctNum: string, bCode: string) => {
+    if (!/^\d{10}$/.test(acctNum) || !bCode) return;
     setResolving(true);
+    setFormError(null);
     try {
       const token = await getAccessToken();
-      const res = await apiFetch<{
-        resolved: { accountNumber: string; accountName: string; bankCode: string; bankName?: string };
-      }>('/api/v1/beneficiaries/resolve', {
+      const res = await apiFetch<{ resolved: { accountName: string } }>('/api/v1/beneficiaries/resolve', {
         method: 'POST',
         token,
-        body: { accountNumber, bankCode },
+        body: { accountNumber: acctNum, bankCode: bCode },
       });
       setAccountName(res.resolved.accountName);
       if (!name.trim()) {
         setName(res.resolved.accountName);
       }
-      setResolvedNote(`Verified account name: ${res.resolved.accountName}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to verify bank account number.');
+      setFormError(err instanceof Error ? err.message : 'Unable to verify account name.');
     } finally {
       setResolving(false);
     }
   };
 
-  const submitBeneficiary = async (redirectToRule: boolean) => {
-    setError(null);
-    if (name.trim().length < 2) {
-      setError('Beneficiary name must be at least 2 characters.');
-      return;
-    }
-    if (!/^\d{10}$/.test(accountNumber)) {
-      setError('Account number must be a 10-digit NUBAN.');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
+  const saveMutation = useMutation({
+    mutationFn: async (andRule: boolean) => {
       const token = await getAccessToken();
-      const res = await apiFetch<{ beneficiary: Beneficiary }>('/api/v1/beneficiaries', {
+      const bankName = banks.find((b) => b.code === bankCode)?.name ?? bankCode;
+      const body = {
+        name: name.trim(),
+        category,
+        narration: narration.trim(),
+        bankCode,
+        bankName,
+        accountNumber: accountNumber.trim(),
+        accountName: accountName.trim() || undefined,
+      };
+      if (editing) {
+        const res = await apiFetch<{ beneficiary: BeneficiaryRecord }>(`/api/v1/beneficiaries/${editing.id}`, {
+          method: 'PUT',
+          token,
+          body,
+        });
+        return { beneficiary: res.beneficiary, andRule };
+      }
+      const res = await apiFetch<{ beneficiary: BeneficiaryRecord }>('/api/v1/beneficiaries', {
         method: 'POST',
         token,
-        body: {
-          name: name.trim(),
-          category,
-          relationship: relationship.trim(),
-          bankCode,
-          bankName: selectedBank?.name ?? 'Nigerian Bank',
-          accountNumber,
-          accountName: accountName.trim() || name.trim(),
-        },
+        body,
       });
-      setName('');
-      setRelationship('');
-      setAccountNumber('');
-      setAccountName('');
-      setResolvedNote(null);
-      await queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
-      if (redirectToRule && res.beneficiary?.id) {
-        navigate(`/rules?beneficiaryId=${encodeURIComponent(res.beneficiary.id)}`);
+      return { beneficiary: res.beneficiary, andRule };
+    },
+    onSuccess: ({ beneficiary, andRule }) => {
+      void queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
+      setModalOpen(false);
+      if (andRule) {
+        navigate(`/rules?beneficiaryId=${beneficiary.id}`);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to add beneficiary');
-    } finally {
-      setSubmitting(false);
-    }
-  };
+    },
+    onError: (err) => {
+      setFormError(err instanceof Error ? err.message : 'Unable to save beneficiary.');
+    },
+  });
 
-  const handleAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await submitBeneficiary(false);
-  };
-
-  const handleDelete = async (b: Beneficiary, force = false) => {
-    setError(null);
-    try {
+  const toggleActiveMutation = useMutation({
+    mutationFn: async (b: BeneficiaryRecord) => {
       const token = await getAccessToken();
-      await apiFetch(`/api/v1/beneficiaries/${b.id}${force ? '?force=true' : ''}`, {
-        method: 'DELETE',
-        token,
-      });
-      setPendingDelete(null);
-      await queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
-      await queryClient.invalidateQueries({ queryKey: ['rules'] });
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'DESTINATION_IN_USE' && !force) {
-        const count = Number(err.payload?.linkedRulesCount ?? 1);
-        setPendingDelete({ id: b.id, name: b.name, linkedRulesCount: count });
-      } else {
-        setError(err instanceof Error ? err.message : 'Unable to delete beneficiary');
-      }
-    }
-  };
-
-  const handleToggle = async (b: Beneficiary) => {
-    setError(null);
-    try {
-      const token = await getAccessToken();
-      await apiFetch(`/api/v1/beneficiaries/${b.id}`, {
+      return apiFetch(`/api/v1/beneficiaries/${b.id}`, {
         method: 'PUT',
         token,
         body: { isActive: !b.isActive },
       });
-      await queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
-      await queryClient.invalidateQueries({ queryKey: ['rules'] });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update beneficiary status');
-    }
-  };
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async ({ id, force }: { id: string; force: boolean }) => {
+      const token = await getAccessToken();
+      return apiFetch(`/api/v1/beneficiaries/${id}${force ? '?force=true' : ''}`, {
+        method: 'DELETE',
+        token,
+      });
+    },
+    onSuccess: () => {
+      setDeleteTarget(null);
+      setForceDeleteNeeded(false);
+      void queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.code === 'DESTINATION_IN_USE') {
+        setForceDeleteNeeded(true);
+      } else {
+        setFormError(err instanceof Error ? err.message : 'Unable to delete beneficiary.');
+      }
+    },
+  });
+
+  const filtered = useMemo(() => {
+    const list = benQuery.data?.beneficiaries ?? [];
+    return list.filter((b) => {
+      if (tab === 'active' && !b.isActive) return false;
+      if (tab === 'paused' && b.isActive) return false;
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        return (
+          b.name.toLowerCase().includes(q) ||
+          b.bankName.toLowerCase().includes(q) ||
+          b.category.toLowerCase().includes(q) ||
+          b.accountName.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [benQuery.data?.beneficiaries, tab, search]);
 
   return (
-    <AppShell title="Beneficiaries" breadcrumb="Recipients / NUBAN Accounts">
-      {pendingDelete && (
-        <div
-          className="mb-6 p-4 rounded-xl bg-warning-soft border border-warning-line text-sm text-warning-text flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          role="alert"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-5 h-5 text-warning-text shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold">
-                {pendingDelete.name} is linked to {pendingDelete.linkedRulesCount} split rule(s).
-              </p>
-              <p className="text-xs text-warning-text mt-0.5">
-                Confirm deletion to permanently remove both this beneficiary and its attached split rule.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setPendingDelete(null)}
-              className={`${fieldSmCls} text-xs font-medium text-ink-2`}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const target = benQuery.data?.beneficiaries.find((item) => item.id === pendingDelete.id);
-                if (target) void handleDelete(target, true);
-              }}
-              className="px-3 py-1.5 text-xs font-semibold text-white bg-danger-solid hover:bg-danger-hover rounded-lg"
-            >
-              Confirm Delete Beneficiary & Rule
-            </button>
-          </div>
+    <AppShell
+      title="Destinations"
+      breadcrumb="Verified external bank accounts for salary transfers and family support"
+      action={
+        <div className="flex items-center gap-3 flex-wrap">
+          <DestinationTabs active="beneficiaries" />
+          <button type="button" onClick={openCreateModal} className={btnPrimarySmCls}>
+            <Plus className="w-4 h-4" />
+            Add beneficiary
+          </button>
         </div>
-      )}
+      }
+    >
+      <div className={cardCls}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div className="inline-flex rounded-lg border border-line bg-subtle p-1 self-start">
+            {(
+              [
+                ['all', 'All'],
+                ['active', 'Active'],
+                ['paused', 'Paused'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setTab(k)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold ${
+                  tab === k ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <SearchField
+            value={search}
+            onChange={setSearch}
+            placeholder="Search beneficiary or bank..."
+            className="w-full sm:w-64"
+          />
+        </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-5 bg-surface border border-line rounded-xl p-6 self-start">
-          <h2 className="text-base font-semibold text-ink">Add Beneficiary</h2>
-          <p className="mt-1 text-xs text-ink-3">
-            Save Nigerian bank accounts and verify account names via Paystack before creating allocation rules.
-          </p>
+        {benQuery.isLoading ? (
+          <LoadingRows count={4} />
+        ) : filtered.length === 0 ? (
+          <div className="py-12 text-center text-sm text-ink-3 border border-dashed border-line rounded-xl">
+            No beneficiaries match this filter yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-xs text-ink-3">
+                  <th className="py-2.5 pr-3 font-medium">Beneficiary</th>
+                  <th className="py-2.5 pr-3 font-medium">Bank &amp; Account</th>
+                  <th className="py-2.5 pr-3 font-medium">Category</th>
+                  <th className="py-2.5 pr-3 font-medium">Narration</th>
+                  <th className="py-2.5 pr-3 font-medium">Status</th>
+                  <th className="py-2.5 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {filtered.map((b) => (
+                  <tr key={b.id} className="hover:bg-hover/35">
+                    <td className="py-3 pr-3">
+                      <Link to={`/beneficiaries/${b.id}`} className="font-semibold text-ink hover:text-brand-text">
+                        {b.name}
+                      </Link>
+                      <div className="text-xs text-ink-3">{b.accountName}</div>
+                    </td>
+                    <td className="py-3 pr-3">
+                      <div className="text-xs font-medium text-ink">{b.bankName}</div>
+                      <div className="font-mono text-xs text-ink-3">{b.accountNumberMasked}</div>
+                    </td>
+                    <td className="py-3 pr-3 text-xs text-ink-2">{b.category}</td>
+                    <td className="py-3 pr-3 text-xs text-ink-3 max-w-[180px] truncate">{b.narration || '—'}</td>
+                    <td className="py-3 pr-3">
+                      <StatusText status={b.isActive ? 'active' : 'paused'} />
+                    </td>
+                    <td className="py-3 text-right">
+                      <div className="inline-flex items-center gap-2 text-xs">
+                        <Link
+                          to={`/beneficiaries/${b.id}`}
+                          className="font-semibold text-brand-text hover:underline"
+                        >
+                          View
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(b)}
+                          className="text-ink-2 hover:text-ink font-medium"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleActiveMutation.mutate(b)}
+                          className="text-ink-2 hover:text-ink font-medium"
+                        >
+                          {b.isActive ? 'Pause' : 'Activate'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteTarget(b);
+                            setForceDeleteNeeded(false);
+                          }}
+                          className="text-danger-text hover:underline font-medium"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
-          {error && (
-            <div className={`mt-4 ${alertErrorCls}`} role="alert">
-              {error}
+      {/* Add / Edit Beneficiary Modal matching 23.07.45.png */}
+      {modalOpen && (
+        <ModalFrame
+          title={editing ? 'Edit Beneficiary' : 'Add Recipient'}
+          subtitle="Verify NUBAN account details automatically via Paystack sandbox"
+          onClose={() => setModalOpen(false)}
+        >
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveMutation.mutate(false);
+            }}
+          >
+            {formError && <div className={alertErrorCls}>{formError}</div>}
+
+            <div>
+              <label className={labelXsCls}>Bank</label>
+              <select
+                value={bankCode}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setBankCode(next);
+                  if (accountNumber.length === 10) void resolveBankAccount(accountNumber, next);
+                }}
+                className={fieldCls}
+              >
+                {banks.map((b) => (
+                  <option key={b.code} value={b.code}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
             </div>
-          )}
 
-          {resolvedNote && (
-            <div className={`mt-4 ${alertSuccessCls} flex items-center gap-2`}>
-              <CheckCircle2 className="w-4 h-4 text-success-text shrink-0" />
-              <span>{resolvedNote}</span>
+            <div>
+              <div className="flex items-center justify-between">
+                <label className={labelXsCls}>Account Number (10-digit NUBAN)</label>
+                <button
+                  type="button"
+                  disabled={resolving || accountNumber.length !== 10}
+                  onClick={() => void resolveBankAccount(accountNumber, bankCode)}
+                  className="text-[11px] font-semibold text-brand-text hover:underline disabled:opacity-40"
+                >
+                  {resolving ? 'Resolving...' : 'Verify Account'}
+                </button>
+              </div>
+              <input
+                required
+                maxLength={10}
+                value={accountNumber}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/\D/g, '').slice(0, 10);
+                  setAccountNumber(val);
+                  if (val.length === 10) void resolveBankAccount(val, bankCode);
+                }}
+                placeholder="0123456789"
+                className={`${fieldCls} font-mono`}
+              />
             </div>
-          )}
 
-          <form onSubmit={handleAdd} className="mt-5 space-y-4">
+            <div>
+              <label className={labelXsCls}>Verified Account Name</label>
+              <input
+                required
+                value={accountName}
+                onChange={(e) => setAccountName(e.target.value)}
+                placeholder="Auto-resolved account holder name"
+                className={fieldCls}
+              />
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="ben-bank" className={labelCls}>
-                  Bank
-                </label>
-                <select
-                  id="ben-bank"
-                  value={bankCode}
-                  onChange={(e) => {
-                    setBankCode(e.target.value);
-                    setResolvedNote(null);
-                  }}
+                <label className={labelXsCls}>Display Label</label>
+                <input
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Mum Support"
                   className={fieldCls}
-                >
-                  {banks.map((bank) => (
-                    <option key={bank.code} value={bank.code}>
-                      {bank.name}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
-
               <div>
-                <label htmlFor="ben-cat" className={labelCls}>
-                  Category
-                </label>
+                <label className={labelXsCls}>Category</label>
                 <select
-                  id="ben-cat"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value)}
+                  onChange={(e) => setCategory(e.target.value as (typeof BENEFICIARY_CATEGORIES)[number])}
                   className={fieldCls}
                 >
                   {BENEFICIARY_CATEGORIES.map((c) => (
@@ -291,159 +503,396 @@ export function BeneficiariesPage() {
             </div>
 
             <div>
-              <label htmlFor="ben-acct" className={labelCls}>
-                10-Digit NUBAN Account Number
-              </label>
-              <div className="mt-1 flex gap-2">
-                <input
-                  id="ben-acct"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={10}
-                  value={accountNumber}
-                  onChange={(e) => {
-                    setAccountNumber(e.target.value.replace(/\D/g, ''));
-                    setResolvedNote(null);
-                  }}
-                  placeholder="0123456789"
-                  className={`${fieldBaseCls} flex-1 font-mono`}
-                />
-                <button
-                  type="button"
-                  disabled={resolving || accountNumber.length !== 10}
-                  onClick={handleResolveAccount}
-                  className="px-3 py-2 text-xs font-semibold text-brand-text bg-brand-soft border border-brand-line hover:bg-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <Search className="w-3.5 h-3.5" />
-                  {resolving ? 'Verifying...' : 'Verify Account'}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="ben-acct-name" className={labelCls}>
-                Verified Account Name
-              </label>
+              <label className={labelXsCls}>Payment Narration / Reference Note (Optional)</label>
               <input
-                id="ben-acct-name"
-                type="text"
-                value={accountName}
-                onChange={(e) => setAccountName(e.target.value)}
-                placeholder="Click Verify Account or enter account holder name"
+                value={narration}
+                onChange={(e) => setNarration(e.target.value)}
+                placeholder="e.g. Monthly upkeep allowance"
                 className={fieldCls}
               />
             </div>
 
-            <div>
-              <label htmlFor="ben-name" className={labelCls}>
-                Display Name
-              </label>
-              <input
-                id="ben-name"
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Mrs. Ngozi Okafor"
-                className={fieldCls}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="ben-rel" className={labelCls}>
-                Relationship / Note (Optional)
-              </label>
-              <input
-                id="ben-rel"
-                type="text"
-                value={relationship}
-                onChange={(e) => setRelationship(e.target.value)}
-                placeholder="e.g. Mother, Brother, Landlord"
-                className={fieldCls}
-              />
-            </div>
-
-            <div className="space-y-2 pt-1">
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full py-2.5 px-4 text-sm font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-2"
-              >
-                <Plus className="w-4 h-4" />
-                {submitting ? 'Saving...' : 'Save Beneficiary'}
+            <div className="pt-2 grid grid-cols-2 gap-3">
+              <button type="submit" disabled={saveMutation.isPending} className={btnSecondarySmCls}>
+                {saveMutation.isPending ? 'Saving...' : 'Save Beneficiary'}
               </button>
               <button
                 type="button"
-                disabled={submitting}
-                onClick={() => void submitBeneficiary(true)}
-                className="w-full py-2.5 px-4 text-xs font-semibold text-ink bg-subtle hover:bg-hover disabled:opacity-50 rounded-lg"
+                disabled={saveMutation.isPending}
+                onClick={() => saveMutation.mutate(true)}
+                className={btnPrimarySmCls}
               >
-                Save & Create Split Rule
+                Save &amp; Create Rule
               </button>
             </div>
           </form>
+        </ModalFrame>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <ModalFrame
+          title={forceDeleteNeeded ? 'Beneficiary Linked to Split Rule' : 'Delete Beneficiary?'}
+          onClose={() => setDeleteTarget(null)}
+        >
+          {forceDeleteNeeded ? (
+            <div className={alertWarningCls}>
+              <strong>{deleteTarget.name}</strong> is currently attached to a salary split rule. Deleting this
+              beneficiary will also permanently remove its split rule.
+            </div>
+          ) : (
+            <p className="text-sm text-ink-2">
+              Remove <strong>{deleteTarget.name}</strong> ({deleteTarget.accountNumberMasked}) from your recipients list?
+            </p>
+          )}
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" onClick={() => setDeleteTarget(null)} className={btnSecondarySmCls}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deleteMutation.isPending}
+              onClick={() => deleteMutation.mutate({ id: deleteTarget.id, force: forceDeleteNeeded })}
+              className={btnDangerCls}
+            >
+              {forceDeleteNeeded ? 'Delete Beneficiary & Rule' : 'Confirm Delete'}
+            </button>
+          </div>
+        </ModalFrame>
+      )}
+    </AppShell>
+  );
+}
+
+export function BeneficiaryDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const { getAccessToken } = usePaySplitAuth();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+
+  const [revealAcct, setRevealAcct] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editCategory, setEditCategory] = useState('Other');
+  const [editNarration, setEditNarration] = useState('');
+  const [deleteForce, setDeleteForce] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+
+  const detailQuery = useQuery({
+    queryKey: ['beneficiary-detail', id],
+    enabled: Boolean(id),
+    queryFn: async () => {
+      const token = await getAccessToken();
+      return apiFetch<BeneficiaryDetailResponse>(`/api/v1/beneficiaries/${id}`, { token });
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async (body: Record<string, unknown>) => {
+      const token = await getAccessToken();
+      return apiFetch(`/api/v1/beneficiaries/${id}`, { method: 'PUT', token, body });
+    },
+    onSuccess: () => {
+      setEditOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['beneficiary-detail', id] });
+      void queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (force: boolean) => {
+      const token = await getAccessToken();
+      return apiFetch(`/api/v1/beneficiaries/${id}${force ? '?force=true' : ''}`, {
+        method: 'DELETE',
+        token,
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
+      navigate('/beneficiaries');
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.code === 'DESTINATION_IN_USE') {
+        setDeleteForce(true);
+      }
+    },
+  });
+
+  if (detailQuery.isLoading) {
+    return (
+      <AppShell title="Beneficiary Details">
+        <LoadingRows count={5} />
+      </AppShell>
+    );
+  }
+
+  const data = detailQuery.data;
+  if (!data) {
+    return (
+      <AppShell title="Beneficiary Not Found">
+        <div className={alertErrorCls}>Unable to load beneficiary record.</div>
+      </AppShell>
+    );
+  }
+
+  const { beneficiary, stats, linkedRule, transactions } = data;
+
+  const copyAcct = () => {
+    void navigator.clipboard.writeText(beneficiary.accountNumber);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <AppShell
+      title={beneficiary.name}
+      breadcrumb={`${beneficiary.category} Beneficiary • ${beneficiary.bankName}`}
+      action={
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/beneficiaries" className={btnSecondarySmCls}>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Beneficiaries
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              setEditName(beneficiary.name);
+              setEditCategory(beneficiary.category);
+              setEditNarration(beneficiary.narration || '');
+              setEditOpen(true);
+            }}
+            className={btnSecondarySmCls}
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            Edit
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteForce(false);
+              setDeleteOpen(true);
+            }}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs font-semibold text-danger-text hover:bg-danger-line/40"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Delete
+          </button>
+        </div>
+      }
+    >
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Column matching 23.07.13.png (NO verification status badge under account details) */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className={cardClsSm}>
+            <div className="text-xs text-ink-3">Total Allocated</div>
+            <div className="mt-1.5 text-2xl font-bold text-ink tabular-nums">
+              {formatNgn(stats.totalAllocatedKobo)}
+            </div>
+            <div className="mt-1 text-xs text-ink-3">
+              Across {stats.transferCount} transfer{stats.transferCount === 1 ? '' : 's'}
+              {stats.pendingKobo > 0 ? ` • Pending ${formatNgn(stats.pendingKobo)}` : ''}
+            </div>
+          </div>
+
+          <div className={cardClsSm}>
+            <h2 className="text-sm font-bold text-ink">Linked Split Rule</h2>
+            {linkedRule ? (
+              <div className="mt-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-ink">{linkedRule.name}</span>
+                  <StatusText status={linkedRule.status} />
+                </div>
+                <div className="text-ink-2">
+                  Priority P{linkedRule.priority} •{' '}
+                  {linkedRule.ruleType === 'fixed'
+                    ? formatNgn(linkedRule.fixedAmountKobo ?? 0)
+                    : formatBpsAsPercent(linkedRule.percentageBps)}
+                </div>
+                <Link to={`/rules/${linkedRule.id}`} className="inline-block font-semibold text-brand-text hover:underline pt-1">
+                  Manage Rule →
+                </Link>
+              </div>
+            ) : (
+              <div className="mt-3 space-y-3 text-xs text-ink-3">
+                <p>No split rule is attached to this recipient yet.</p>
+                <Link to={`/rules?beneficiaryId=${beneficiary.id}`} className={btnPrimarySmCls + ' w-full'}>
+                  + Create Split Rule
+                </Link>
+              </div>
+            )}
+          </div>
+
+          <div className={cardClsSm}>
+            <h2 className="text-sm font-bold text-ink mb-3">Account Details</h2>
+            <dl className="space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-ink-3">Account Number</dt>
+                <dd className="flex items-center gap-2 font-mono font-semibold text-ink">
+                  <span>{revealAcct ? beneficiary.accountNumber : beneficiary.accountNumberMasked}</span>
+                  <button
+                    type="button"
+                    onClick={() => setRevealAcct((v) => !v)}
+                    className="p-1 text-ink-3 hover:text-ink rounded"
+                    aria-label={revealAcct ? 'Mask account number' : 'Reveal account number'}
+                  >
+                    {revealAcct ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={copyAcct}
+                    className="p-1 text-ink-3 hover:text-ink rounded"
+                    aria-label="Copy account number"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5 text-success-text" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-ink-3">Account Name</dt>
+                <dd className="font-medium text-ink text-right">{beneficiary.accountName}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-ink-3">Bank</dt>
+                <dd className="font-medium text-ink text-right">{beneficiary.bankName}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-ink-3">Category</dt>
+                <dd className="font-medium text-ink text-right">{beneficiary.category}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-ink-3">Payment Narration</dt>
+                <dd className="font-medium text-ink text-right">{beneficiary.narration || '—'}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-ink-3">Added</dt>
+                <dd className="text-ink-2 text-right">{formatDateOnly(beneficiary.createdAt)}</dd>
+              </div>
+            </dl>
+          </div>
         </div>
 
-        <div className="lg:col-span-7 bg-surface border border-line rounded-xl p-6">
-          <h2 className="text-base font-semibold text-ink mb-4">Saved Beneficiaries</h2>
-
-          {benQuery.isLoading && <LoadingRows count={4} />}
-
-          {benQuery.data && benQuery.data.beneficiaries.length === 0 && (
-            <div className="py-12 text-center text-sm text-ink-3">
-              No beneficiaries saved yet. Add your first beneficiary on the left to start building allocation rules.
+        {/* Right Column: Transfer History */}
+        <div className={`${cardCls} lg:col-span-7`}>
+          <h2 className="text-base font-bold text-ink mb-4">Transfer History</h2>
+          {transactions.length === 0 ? (
+            <div className="py-12 text-center text-xs text-ink-3 border border-dashed border-line rounded-xl">
+              No disbursements have been sent to this beneficiary yet.
             </div>
-          )}
-
-          {benQuery.data && benQuery.data.beneficiaries.length > 0 && (
-            <div className="divide-y divide-line">
-              {benQuery.data.beneficiaries.map((b) => (
-                <div key={b.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center flex-wrap gap-2">
-                      <span className="font-semibold text-sm text-ink">{b.name}</span>
-                      <span className="text-xs text-ink-3">· {b.category || 'Other'}</span>
-                      {b.relationship && <span className="text-xs text-ink-3">({b.relationship})</span>}
-                      {b.isVerified && (
-                        <span className="inline-flex items-center gap-1 text-xs text-success-text font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Verified
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 text-xs text-ink-2 font-mono tabular-nums">
-                      {b.bankName} · {b.accountNumber}
-                      {b.accountName && b.accountName !== b.name ? ` · ${b.accountName}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <Link
-                      to={`/rules?beneficiaryId=${encodeURIComponent(b.id)}`}
-                      className="text-xs font-medium text-brand-text hover:underline whitespace-nowrap"
-                    >
-                      {(b.linkedRulesCount ?? 0) > 0 ? 'Configure Rule' : 'Add Rule'}
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggle(b)}
-                      className="px-2.5 py-1 text-xs font-medium border border-line rounded-md hover:bg-hover"
-                    >
-                      <StatusText status={b.isActive ? 'active' : 'inactive'} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(b)}
-                      className="p-1.5 text-ink-3 hover:text-danger-text rounded-md"
-                      aria-label={`Delete ${b.name}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-line text-left text-xs text-ink-3">
+                    <th className="py-2 pr-3 font-medium">Date</th>
+                    <th className="py-2 pr-3 font-medium">Reference</th>
+                    <th className="py-2 pr-3 font-medium">Amount</th>
+                    <th className="py-2 pr-3 font-medium">Status</th>
+                    <th className="py-2 text-right font-medium">Receipt</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {transactions.map((t) => (
+                    <tr key={t.id}>
+                      <td className="py-2.5 pr-3 text-xs text-ink-3">{formatDateTime(t.createdAt)}</td>
+                      <td className="py-2.5 pr-3 font-mono text-xs text-ink-2">{t.providerReference || '—'}</td>
+                      <td className="py-2.5 pr-3 font-semibold text-ink tabular-nums">{formatNgn(t.amountKobo)}</td>
+                      <td className="py-2.5 pr-3">
+                        <StatusText status={t.status} />
+                      </td>
+                      <td className="py-2.5 text-right space-x-2 text-xs">
+                        <Link to={`/transactions/${t.id}`} className="font-semibold text-brand-text hover:underline">
+                          Detail
+                        </Link>
+                        <Link
+                          to={`/transactions/${t.id}/receipt`}
+                          className="font-medium text-ink-2 hover:text-ink hover:underline"
+                        >
+                          Receipt
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
       </div>
+
+      {editOpen && (
+        <ModalFrame title="Edit Beneficiary Details" onClose={() => setEditOpen(false)}>
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateMutation.mutate({
+                name: editName.trim(),
+                category: editCategory,
+                narration: editNarration.trim(),
+              });
+            }}
+          >
+            <div>
+              <label className={labelXsCls}>Display Label</label>
+              <input required value={editName} onChange={(e) => setEditName(e.target.value)} className={fieldCls} />
+            </div>
+            <div>
+              <label className={labelXsCls}>Category</label>
+              <select value={editCategory} onChange={(e) => setEditCategory(e.target.value)} className={fieldCls}>
+                {BENEFICIARY_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelXsCls}>Payment Narration</label>
+              <input value={editNarration} onChange={(e) => setEditNarration(e.target.value)} className={fieldCls} />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditOpen(false)} className={btnSecondarySmCls}>
+                Cancel
+              </button>
+              <button type="submit" disabled={updateMutation.isPending} className={btnPrimarySmCls}>
+                {updateMutation.isPending ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </ModalFrame>
+      )}
+
+      {deleteOpen && (
+        <ModalFrame
+          title={deleteForce ? 'Beneficiary Linked to Split Rule' : 'Delete Beneficiary?'}
+          onClose={() => setDeleteOpen(false)}
+        >
+          {deleteForce ? (
+            <div className={alertWarningCls}>
+              This beneficiary is attached to a split rule. Confirming will permanently remove both the beneficiary and
+              its split rule.
+            </div>
+          ) : (
+            <p className="text-sm text-ink-2">
+              Are you sure you want to delete <strong>{beneficiary.name}</strong>?
+            </p>
+          )}
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" onClick={() => setDeleteOpen(false)} className={btnSecondarySmCls}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deleteMutation.isPending}
+              onClick={() => deleteMutation.mutate(deleteForce)}
+              className={btnDangerCls}
+            >
+              {deleteForce ? 'Delete Beneficiary & Rule' : 'Delete Beneficiary'}
+            </button>
+          </div>
+        </ModalFrame>
+      )}
     </AppShell>
   );
 }

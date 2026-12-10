@@ -14,9 +14,9 @@ import {
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { KycPage } from './pages/KycPage.tsx';
 import { SalarySettingsPage } from './pages/SalarySettingsPage.tsx';
-import { BeneficiariesPage } from './pages/BeneficiariesPage.tsx';
-import { RulesPage } from './pages/RulesPage.tsx';
-import { SavingsPage } from './pages/SavingsPage.tsx';
+import { BeneficiaryDetailPage, BeneficiariesPage } from './pages/BeneficiariesPage.tsx';
+import { RuleDetailPage, RulesPage } from './pages/RulesPage.tsx';
+import { SavingsPage, WalletDetailPage } from './pages/SavingsPage.tsx';
 import { CycleDetailPage, CyclesPage } from './pages/CyclesPage.tsx';
 import {
   ReceiptPage,
@@ -100,11 +100,20 @@ export default function App() {
                 </ProtectedRoute>
               }
             />
+            <Route path="/destinations" element={<Navigate to="/savings" replace />} />
             <Route
               path="/beneficiaries"
               element={
                 <ProtectedRoute>
                   <BeneficiariesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/beneficiaries/:id"
+              element={
+                <ProtectedRoute>
+                  <BeneficiaryDetailPage />
                 </ProtectedRoute>
               }
             />
@@ -125,10 +134,26 @@ export default function App() {
               }
             />
             <Route
+              path="/rules/:id"
+              element={
+                <ProtectedRoute>
+                  <RuleDetailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
               path="/savings"
               element={
                 <ProtectedRoute>
                   <SavingsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/savings/:id"
+              element={
+                <ProtectedRoute>
+                  <WalletDetailPage />
                 </ProtectedRoute>
               }
             />

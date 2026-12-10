@@ -1,11 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { alertWarningCls, fieldBaseCls, fieldCls, labelCls } from '../components/ui.ts';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell, LoadingRows, StatusText } from '../components/AppShell.tsx';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { formatDateOnly, koboToNairaInput, nairaStringToKobo } from '../lib/format.ts';
+import {
+  alertWarningCls,
+  btnNavySmCls,
+  btnPrimarySmCls,
+  btnSecondarySmCls,
+  cardCls,
+  fieldBaseCls,
+  fieldCls,
+  labelCls,
+} from '../components/ui.ts';
 
 interface SalaryProfileDto {
   employerName: string;
@@ -13,6 +22,7 @@ interface SalaryProfileDto {
   payDayOfMonth: number;
   autoSplitEnabled: boolean;
   nextExpectedDate: string;
+  isExpectedDateAwaited?: boolean;
 }
 
 interface CollectionAccountDto {
@@ -158,7 +168,7 @@ export function SalarySettingsPage() {
   };
 
   return (
-    <AppShell title="Salary & Collection Account" breadcrumb="Settings / Salary & Collection">
+    <AppShell title="Salary & Collection Account" breadcrumb="Settings / Salary Schedule & Payroll NUBAN">
       {(profileQuery.isLoading || collectionQuery.isLoading) && <LoadingRows count={4} />}
 
       {feedback && (
@@ -177,10 +187,10 @@ export function SalarySettingsPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6 bg-surface border border-line rounded-xl p-6">
-          <h2 className="text-base font-semibold text-ink">Salary Schedule</h2>
+        <div className={`${cardCls} lg:col-span-6`}>
+          <h2 className="text-base font-bold text-ink">Salary Schedule</h2>
           <p className="mt-1 text-xs text-ink-3">
-            Configure expected pay dates and whether verified incoming credits split automatically.
+            Configure expected pay dates (1–31 with automatic month-end fallback) and automated splits.
           </p>
 
           <form onSubmit={handleSaveProfile} className="mt-5 space-y-4">
@@ -212,7 +222,7 @@ export function SalarySettingsPage() {
               </div>
               <div>
                 <label htmlFor="sp-day" className={labelCls}>
-                  Pay Day of Month
+                  Pay Day of Month (1–31)
                 </label>
                 <input
                   id="sp-day"
@@ -239,25 +249,32 @@ export function SalarySettingsPage() {
             </label>
 
             {profileQuery.data?.nextExpectedDate && (
-              <div className="text-xs text-ink-3">
-                Next projected pay date: {formatDateOnly(profileQuery.data.nextExpectedDate)}. Expected dates are for planning only and never trigger splits — only confirmed salary credits arriving at your collection account trigger execution.
+              <div className="rounded-xl border border-line bg-subtle/60 p-3.5 text-xs text-ink-2 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-ink">
+                    Next Projected Payday: {formatDateOnly(profileQuery.data.nextExpectedDate)}
+                  </span>
+                  {profileQuery.data.isExpectedDateAwaited && (
+                    <span className="font-semibold text-warning-text">Expected — awaiting deposit</span>
+                  )}
+                </div>
+                <p className="text-ink-3">
+                  Expected dates are strictly informational and never trigger splits automatically — only verified
+                  salary deposits reaching your collection account trigger allocation.
+                </p>
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-5 py-2.5 text-sm font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg"
-            >
+            <button type="submit" disabled={saving} className={btnPrimarySmCls}>
               {saving ? 'Saving...' : 'Save Salary Settings'}
             </button>
           </form>
         </div>
 
-        <div className="lg:col-span-6 bg-surface border border-line rounded-xl p-6 space-y-6">
+        <div className={`${cardCls} lg:col-span-6 space-y-6`}>
           <div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-ink">Dedicated Salary Collection Account</h2>
+              <h2 className="text-base font-bold text-ink">Dedicated Salary Collection Account</h2>
               <span className="text-xs text-ink-3">
                 {collectionQuery.data?.providerConfigured
                   ? 'Paystack Key Active'
@@ -289,19 +306,20 @@ export function SalarySettingsPage() {
                 </div>
                 <div className="p-3.5 rounded-lg border border-success-line bg-success-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <p className="text-xs text-success-text">
-                    Share these virtual account details with your employer payroll team so salary deposits route directly to PaySplit.
+                    Share these virtual account details with your employer payroll team so salary deposits route directly
+                    to PaySplit.
                   </p>
                   <button
                     type="button"
                     onClick={() => {
                       const ca = collectionQuery.data?.collectionAccount;
                       if (!ca) return;
-                      navigator.clipboard?.writeText(
+                      void navigator.clipboard?.writeText(
                         `Bank: ${ca.bankName}\nAccount Number: ${ca.accountNumber}\nAccount Name: ${ca.accountName}`,
                       );
                       setFeedback({ type: 'success', text: 'Employer payroll account details copied to clipboard.' });
                     }}
-                    className="px-3 py-1.5 text-xs font-semibold text-brand-text bg-surface border border-brand-line rounded-lg whitespace-nowrap hover:bg-brand-soft"
+                    className={btnSecondarySmCls}
                   >
                     Copy Payroll Details
                   </button>
@@ -310,17 +328,15 @@ export function SalarySettingsPage() {
             ) : (
               <div className="mt-4 space-y-3">
                 <p className="text-sm text-ink-2">
-                  Provision a dedicated NUBAN via Paystack Test Mode (`preferred_bank: test-bank`) as the source account for your salary splits.
+                  Provision a dedicated NUBAN via Paystack Test Mode (`preferred_bank: test-bank`) as the source account
+                  for your salary splits.
                 </p>
                 {kycQuery.data && kycQuery.data.status !== 'verified' ? (
                   <div className={`${alertWarningCls} space-y-2`}>
                     <p>
                       Identity verification (KYC) must be approved before activating your dedicated collection account.
                     </p>
-                    <Link
-                      to="/kyc"
-                      className="inline-block px-3 py-1.5 text-xs font-semibold text-white bg-navy rounded-lg"
-                    >
+                    <Link to="/kyc" className={btnNavySmCls}>
                       Complete KYC Verification
                     </Link>
                   </div>
@@ -329,7 +345,7 @@ export function SalarySettingsPage() {
                     type="button"
                     onClick={handleProvisionDva}
                     disabled={dvaLoading}
-                    className="mt-2 px-5 py-2.5 text-sm font-semibold text-white bg-navy hover:bg-navy-hover disabled:opacity-50 rounded-lg"
+                    className={btnNavySmCls}
                   >
                     {dvaLoading ? 'Creating Account...' : 'Create Paystack Collection Account'}
                   </button>
@@ -342,7 +358,8 @@ export function SalarySettingsPage() {
             <form onSubmit={handleVerifyIncomingRef} className="pt-5 border-t border-line space-y-3">
               <h3 className="text-sm font-semibold text-ink">Verify or Requery Sandbox Transfer</h3>
               <p className="text-xs text-ink-3">
-                Enter a Paystack transaction reference to verify directly against Paystack API, or leave blank to trigger a DVA requery.
+                Enter a Paystack transaction reference to verify directly against Paystack API, or leave blank to
+                trigger a DVA requery.
               </p>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -352,11 +369,7 @@ export function SalarySettingsPage() {
                   placeholder="Optional Paystack reference (e.g. T123456789)"
                   className={`${fieldBaseCls} flex-1 font-mono`}
                 />
-                <button
-                  type="submit"
-                  disabled={requeryLoading}
-                  className="px-4 py-2 text-xs font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg whitespace-nowrap"
-                >
+                <button type="submit" disabled={requeryLoading} className={btnPrimarySmCls}>
                   {requeryLoading ? 'Checking...' : 'Verify / Requery'}
                 </button>
               </div>

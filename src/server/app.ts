@@ -28,6 +28,10 @@ import {
   ProviderCredentialsMissingError,
 } from './providers/types.ts';
 import { DojahKycProvider } from './providers/dojah.ts';
+import {
+  VerificationRegionRouter,
+  type KycRegion,
+} from './providers/verification.ts';
 import { NotificationService } from './providers/resend.ts';
 import {
   encryptKycValue,
@@ -51,6 +55,7 @@ export interface AppDependencies {
   db: Database;
   paymentProvider: PaymentProvider;
   kycProvider: DojahKycProvider;
+  verificationRouter?: VerificationRegionRouter;
   notifications: NotificationService;
   splitService?: SalarySplitService;
 }
@@ -59,6 +64,18 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 function isValidUuid(value: string): boolean {
   return UUID_REGEX.test(value);
+}
+
+const WALLET_ACCENT_COLORS = ['green', 'coral', 'purple', 'blue'] as const;
+
+function isValidPhoneFormat(phone: string, country: string): boolean {
+  const cleaned = phone.replace(/[\s()-]/g, '');
+  if (!cleaned) return true;
+  if (!/^\+?\d{7,16}$/.test(cleaned)) return false;
+  if (country === 'NG' && cleaned.startsWith('+234')) {
+    return /^\+234\d{10}$/.test(cleaned) || /^\+2340\d{10}$/.test(cleaned);
+  }
+  return true;
 }
 
 const WALLET_CATEGORIES = [
@@ -94,6 +111,7 @@ const KYC_STATUS_VALUES = [
 
 export function createPaySplitApp(deps: AppDependencies): Express {
   const { db, paymentProvider, kycProvider, notifications } = deps;
+  const verificationRouter = deps.verificationRouter ?? new VerificationRegionRouter(kycProvider);
   const splitService = deps.splitService ?? new SalarySplitService(db, paymentProvider, notifications);
   const requireAuth = createAuthMiddleware(db);
 
@@ -242,14 +260,20 @@ export function createPaySplitApp(deps: AppDependencies): Express {
   });
 
   // Local cryptographic auth endpoints (active when Clerk keys are not configured)
-  const registerSchema = z.object({
-    email: z.string().email().max(255),
-    password: z.string().min(8).max(128),
-    firstName: z.string().trim().min(1).max(80),
-    lastName: z.string().trim().min(1).max(80),
-    phone: z.string().trim().min(7).max(20).optional().default(''),
-    country: z.string().trim().min(2).max(2).optional().default('NG'),
-  });
+  const registerSchema = z
+    .object({
+      email: z.string().email().max(255),
+      password: z.string().min(8).max(128),
+      confirmPassword: z.string().optional(),
+      firstName: z.string().trim().min(1).max(80),
+      lastName: z.string().trim().min(1).max(80),
+      phone: z.string().trim().min(7).max(20).optional().default(''),
+      country: z.string().trim().min(2).max(2).optional().default('NG'),
+    })
+    .refine(
+      (data) => data.confirmPassword === undefined || data.confirmPassword === data.password,
+      { message: 'Passwords do not match', path: ['confirmPassword'] },
+    );
 
   app.post('/api/v1/auth/register', authRateLimit, async (req, res, next) => {
     try {
@@ -258,11 +282,17 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
       const parsed = registerSchema.safeParse(req.body);
       if (!parsed.success) {
-        return res.status(400).json({ error: 'Invalid registration details', details: parsed.error.issues });
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid registration details',
+          details: parsed.error.issues,
+        });
       }
       const data = parsed.data;
       const email = data.email.toLowerCase();
       const country = data.country.toUpperCase();
+      if (data.phone && !isValidPhoneFormat(data.phone, country)) {
+        return res.status(400).json({ error: `Invalid phone number format for country ${country}.` });
+      }
       const ip = getClientIp(req);
 
       const existing = await db.query<{ id: string }>(`SELECT id FROM users WHERE email = $1`, [email]);
@@ -690,6 +720,20 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
       const uid = req.authUser!.id;
       const d = parsed.data;
+      const curUserRes = await db.query<{ country: string; email_verified: boolean }>(
+        `SELECT country, email_verified FROM users WHERE id = $1`,
+        [uid],
+      );
+      const effectiveCountry = (d.country || curUserRes.rows[0]?.country || 'NG').toUpperCase();
+      if (d.phone && !isValidPhoneFormat(d.phone, effectiveCountry)) {
+        return res.status(400).json({ error: `Invalid phone number format for ${effectiveCountry}.` });
+      }
+      if (d.onboardingCompleted === true && curUserRes.rows[0] && !curUserRes.rows[0].email_verified) {
+        return res.status(403).json({
+          error: 'Verify your email address before completing onboarding.',
+          code: 'EMAIL_NOT_VERIFIED',
+        });
+      }
       const updated = await db.query<{
         id: string;
         email: string;
@@ -729,6 +773,134 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         emailVerified: u.email_verified,
         onboardingCompleted: u.onboarding_completed,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/v1/me/password', requireAuth, sensitiveRateLimit, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (isClerkConfigured()) {
+        return res.status(400).json({ error: 'Password changes are managed by Clerk in this environment.' });
+      }
+      const schema = z
+        .object({
+          currentPassword: z.string().min(1, 'Current password is required'),
+          newPassword: z.string().min(8, 'New password must be at least 8 characters').max(128),
+          confirmPassword: z.string().optional(),
+        })
+        .refine(
+          (d) => d.confirmPassword === undefined || d.confirmPassword === d.newPassword,
+          { message: 'New passwords do not match', path: ['confirmPassword'] },
+        );
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid password payload',
+          details: parsed.error.issues,
+        });
+      }
+      const uid = req.authUser!.id;
+      const uRes = await db.query<{ email: string; password_hash: string | null }>(
+        `SELECT email, password_hash FROM users WHERE id = $1`,
+        [uid],
+      );
+      const user = uRes.rows[0];
+      if (!user || !user.password_hash || !(await verifyPassword(parsed.data.currentPassword, user.password_hash))) {
+        return res.status(401).json({ error: 'Current password is incorrect.' });
+      }
+
+      const nextHash = await hashPassword(parsed.data.newPassword);
+      const updated = await db.query<{ token_version: number }>(
+        `UPDATE users
+         SET password_hash = $1, token_version = token_version + 1, updated_at = NOW()
+         WHERE id = $2
+         RETURNING token_version`,
+        [nextHash, uid],
+      );
+      await db.query(
+        `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id)
+         VALUES ($1, 'user', $2, $3, 'password_changed', 'user', $4)`,
+        [uid, user.email, getClientIp(req), uid],
+      );
+      await notifications.notifyUser({
+        userId: uid,
+        email: user.email,
+        category: 'password_changed',
+        title: 'Password Changed',
+        message: 'Your PaySplit account password was updated. All other active sessions have been signed out.',
+      });
+
+      const token = signLocalToken({
+        sub: uid,
+        email: user.email,
+        role: 'user',
+        tokenVersion: Number(updated.rows[0]?.token_version ?? 1),
+      });
+      res.json({ updated: true, token });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/v1/me/notification-preferences', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const uid = req.authUser!.id;
+      const row = await db.query<{ notification_preferences: Record<string, boolean> | null }>(
+        `SELECT notification_preferences FROM users WHERE id = $1`,
+        [uid],
+      );
+      const prefs = row.rows[0]?.notification_preferences ?? {};
+      res.json({
+        preferences: {
+          monthlySplitSummaryEmail: prefs.monthlySplitSummaryEmail !== false,
+          upcomingSalaryAlerts: prefs.upcomingSalaryAlerts !== false,
+          allocationFailureAlerts: prefs.allocationFailureAlerts !== false,
+          walletGoalReminders: prefs.walletGoalReminders !== false,
+          inAppActivityUpdates: prefs.inAppActivityUpdates !== false,
+        },
+        mandatoryCategories: [
+          'Email verification codes',
+          'Password resets & security updates',
+          'KYC compliance status updates',
+        ],
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/v1/me/notification-preferences', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const schema = z.object({
+        monthlySplitSummaryEmail: z.boolean().optional(),
+        upcomingSalaryAlerts: z.boolean().optional(),
+        allocationFailureAlerts: z.boolean().optional(),
+        walletGoalReminders: z.boolean().optional(),
+        inAppActivityUpdates: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Invalid notification preferences payload' });
+      }
+      const uid = req.authUser!.id;
+      const curRes = await db.query<{ notification_preferences: Record<string, boolean> | null }>(
+        `SELECT notification_preferences FROM users WHERE id = $1`,
+        [uid],
+      );
+      const cur = curRes.rows[0]?.notification_preferences ?? {};
+      const merged = {
+        monthlySplitSummaryEmail: parsed.data.monthlySplitSummaryEmail ?? cur.monthlySplitSummaryEmail ?? true,
+        upcomingSalaryAlerts: parsed.data.upcomingSalaryAlerts ?? cur.upcomingSalaryAlerts ?? true,
+        allocationFailureAlerts: parsed.data.allocationFailureAlerts ?? cur.allocationFailureAlerts ?? true,
+        walletGoalReminders: parsed.data.walletGoalReminders ?? cur.walletGoalReminders ?? true,
+        inAppActivityUpdates: parsed.data.inAppActivityUpdates ?? cur.inAppActivityUpdates ?? true,
+      };
+      await db.query(
+        `UPDATE users SET notification_preferences = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+        [JSON.stringify(merged), uid],
+      );
+      res.json({ preferences: merged });
     } catch (err) {
       next(err);
     }
@@ -841,7 +1013,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         cyclesRes,
         txRes,
         notifCountRes,
+        recentNotifRes,
         periodSalaryRes,
+        eligibleCyclesRes,
       ] = await Promise.all([
         db.query(`SELECT country, email_verified FROM users WHERE id = $1`, [uid]),
         db.query(
@@ -861,7 +1035,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           [uid],
         ),
         db.query(
-          `SELECT id, name, category, target_kobo, balance_kobo, status, created_at
+          `SELECT id, name, category, description, accent_color, target_kobo, balance_kobo, status, created_at
            FROM savings_wallets WHERE user_id = $1 ORDER BY created_at ASC`,
           [uid],
         ),
@@ -881,18 +1055,35 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           `SELECT COUNT(*) AS unread FROM notifications WHERE user_id = $1 AND read_at IS NULL`,
           [uid],
         ),
-        db.query<{ total_kobo: string }>(
-          `SELECT COALESCE(SUM(gross_amount_kobo), 0) AS total_kobo
+        db.query(
+          `SELECT id, category, title, message, read_at, created_at
+           FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 3`,
+          [uid],
+        ),
+        db.query<{ total_kobo: string; cycle_count: string }>(
+          `SELECT COALESCE(SUM(gross_amount_kobo), 0) AS total_kobo, COUNT(*) AS cycle_count
            FROM salary_cycles WHERE user_id = $1 AND received_at >= $2::timestamptz`,
           [uid, monthStart],
+        ),
+        db.query<{ id: string; gross_amount_kobo: string; status: string }>(
+          `SELECT id, gross_amount_kobo, status
+           FROM salary_cycles
+           WHERE user_id = $1 AND status IN ('received', 'partially_completed', 'failed')
+           ORDER BY received_at ASC`,
+          [uid],
         ),
       ]);
 
       const sp = salaryProfileRes.rows[0];
+      const payDay = Number(sp?.pay_day_of_month ?? 25);
+      const currentMonthCycleCount = Number(periodSalaryRes.rows[0]?.cycle_count ?? 0);
+      const salaryScheduleMeta = computeSalaryScheduleMeta(payDay, currentMonthCycleCount > 0);
       const wallets = savingsRes.rows.map((w) => ({
         id: w.id,
         name: w.name,
         category: w.category || 'Savings',
+        description: w.description || '',
+        accentColor: w.accent_color || 'green',
         targetKobo: Number(w.target_kobo),
         balanceKobo: savingsRes.rows.length === 1 ? reconciliation.savingsKobo : Number(w.balance_kobo),
         status: w.status,
@@ -920,16 +1111,18 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           ? {
               employerName: sp.employer_name,
               expectedSalaryKobo: Number(sp.expected_salary_kobo),
-              payDayOfMonth: Number(sp.pay_day_of_month),
+              payDayOfMonth: payDay,
               autoSplitEnabled: Boolean(sp.auto_split_enabled),
-              nextExpectedDate: computeNextPayDate(Number(sp.pay_day_of_month)),
+              nextExpectedDate: salaryScheduleMeta.nextExpectedDate,
+              expectedSplitDate: salaryScheduleMeta.nextExpectedDate,
+              isExpectedDateAwaited: salaryScheduleMeta.isExpectedDateAwaited,
             }
           : null,
         kyc: kycRes.rows[0]
           ? {
               status: kycRes.rows[0].status,
               kycRegion: kycRes.rows[0].kyc_region,
-              ngIdType: kycRes.rows[0].ng_id_type ?? 'both',
+              ngIdType: kycRes.rows[0].ng_id_type ?? 'bvn',
               providerCode: kycRes.rows[0].provider_code ?? '',
               ninMasked: kycRes.rows[0].nin_masked,
               bvnMasked: kycRes.rows[0].bvn_masked,
@@ -939,14 +1132,27 @@ export function createPaySplitApp(deps: AppDependencies): Express {
               verifiedAt: kycRes.rows[0].verified_at,
               rejectionReason: kycRes.rows[0].rejection_reason,
             }
-          : { status: 'unverified', kycRegion: 'NG', ngIdType: 'both', providerCode: '', livenessStatus: 'not_started' },
+          : { status: 'unverified', kycRegion: 'NG', ngIdType: 'bvn', providerCode: '', livenessStatus: 'not_started' },
         collectionAccount: collectionRes.rows[0] ?? null,
         savingsWallet: wallets[0] ?? null,
         wallets,
         activeRules: rules.filter((r) => r.isActive),
         recentCycles: cyclesRes.rows.map(mapCycleRow),
         recentTransactions: txRes.rows.map(mapTxRow),
+        recentNotifications: recentNotifRes.rows.map((n) => ({
+          id: n.id,
+          category: n.category,
+          title: n.title,
+          message: n.message,
+          readAt: n.read_at,
+          createdAt: n.created_at,
+        })),
         unreadNotifications: Number(notifCountRes.rows[0]?.unread ?? 0),
+        eligibleManualSplit: {
+          count: eligibleCyclesRes.rows.length,
+          totalAmountKobo: eligibleCyclesRes.rows.reduce((s, r) => s + Number(r.gross_amount_kobo), 0),
+          nextCycleId: eligibleCyclesRes.rows[0]?.id ?? null,
+        },
       });
     } catch (err) {
       next(err);
@@ -957,18 +1163,30 @@ export function createPaySplitApp(deps: AppDependencies): Express {
   app.get('/api/v1/salary-profile', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const uid = req.authUser!.id;
-      const row = await db.query(
-        `SELECT employer_name, expected_salary_kobo, pay_day_of_month, auto_split_enabled, next_expected_date
-         FROM salary_profiles WHERE user_id = $1`,
-        [uid],
-      );
+      const now = new Date();
+      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+      const [row, monthCycleRes] = await Promise.all([
+        db.query(
+          `SELECT employer_name, expected_salary_kobo, pay_day_of_month, auto_split_enabled, next_expected_date
+           FROM salary_profiles WHERE user_id = $1`,
+          [uid],
+        ),
+        db.query<{ cnt: string }>(
+          `SELECT COUNT(*) AS cnt FROM salary_cycles WHERE user_id = $1 AND received_at >= $2::timestamptz`,
+          [uid, monthStart],
+        ),
+      ]);
       const sp = row.rows[0];
+      const payDay = Number(sp?.pay_day_of_month ?? 25);
+      const schedule = computeSalaryScheduleMeta(payDay, Number(monthCycleRes.rows[0]?.cnt ?? 0) > 0);
       res.json({
         employerName: sp?.employer_name ?? '',
         expectedSalaryKobo: Number(sp?.expected_salary_kobo ?? 0),
-        payDayOfMonth: Number(sp?.pay_day_of_month ?? 25),
+        payDayOfMonth: payDay,
         autoSplitEnabled: Boolean(sp?.auto_split_enabled ?? true),
-        nextExpectedDate: computeNextPayDate(Number(sp?.pay_day_of_month ?? 25)),
+        nextExpectedDate: schedule.nextExpectedDate,
+        expectedSplitDate: schedule.nextExpectedDate,
+        isExpectedDateAwaited: schedule.isExpectedDateAwaited,
       });
     } catch (err) {
       next(err);
@@ -1269,7 +1487,8 @@ export function createPaySplitApp(deps: AppDependencies): Express {
   app.post('/api/v1/kyc/initiate', requireAuth, sensitiveRateLimit, async (req: AuthenticatedRequest, res, next) => {
     try {
       const uid = req.authUser!.id;
-      const requestedRegion = req.body?.kycRegion === 'INTL' ? 'INTL' : 'NG';
+      const requestedRegion: KycRegion = req.body?.kycRegion === 'INTL' ? 'INTL' : 'NG';
+      const regionProvider = verificationRouter.resolve(requestedRegion);
       const ip = getClientIp(req);
 
       const userRes = await db.query<{ email: string; first_name: string; last_name: string; country: string }>(
@@ -1283,42 +1502,65 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         if (!parsedIntl.success) {
           return res.status(400).json({ error: 'Invalid international KYC submission', details: parsedIntl.error.issues });
         }
-        const { documentType, documentNumber, dob, country } = parsedIntl.data;
+        const { documentType, documentNumber, dob, country, selfieBase64 } = parsedIntl.data;
         if (country) {
           await db.query(`UPDATE users SET country = $1, updated_at = NOW() WHERE id = $2`, [
             country.toUpperCase(),
             uid,
           ]);
         }
+        const startResult = await regionProvider.startKyc({
+          region: 'INTL',
+          firstName: user.first_name,
+          lastName: user.last_name,
+          dob,
+          selfieBase64,
+          documentType,
+          documentNumber,
+          country: country?.toUpperCase() || user.country,
+        });
         const documentMasked = maskIdentityNumber(documentNumber);
         const documentEncrypted = encryptKycValue(documentNumber);
 
         await db.query(
           `INSERT INTO kyc_records (
              user_id, status, kyc_region, document_type, document_masked, document_encrypted,
-             dob, liveness_status, provider, provider_code, rejection_reason
+             dob, liveness_status, provider, provider_reference, provider_code, rejection_reason
            )
-           VALUES ($1, 'pending', 'INTL', $2, $3, $4, $5, 'submitted', 'manual_intl_review', '', '')
+           VALUES ($1, $2, 'INTL', $3, $4, $5, $6, $7, $8, $9, $10, $11)
            ON CONFLICT (user_id) DO UPDATE SET
-             status = 'pending',
+             status = EXCLUDED.status,
              kyc_region = 'INTL',
              document_type = EXCLUDED.document_type,
              document_masked = EXCLUDED.document_masked,
              document_encrypted = EXCLUDED.document_encrypted,
              dob = EXCLUDED.dob,
-             liveness_status = 'submitted',
-             provider = 'manual_intl_review',
-             provider_code = '',
-             rejection_reason = '',
+             liveness_status = EXCLUDED.liveness_status,
+             provider = EXCLUDED.provider,
+             provider_reference = EXCLUDED.provider_reference,
+             provider_code = EXCLUDED.provider_code,
+             rejection_reason = EXCLUDED.rejection_reason,
              verified_at = NULL,
              updated_at = NOW()`,
-          [uid, documentType, documentMasked, documentEncrypted, dob],
+          [
+            uid,
+            startResult.status,
+            documentType,
+            documentMasked,
+            documentEncrypted,
+            dob,
+            startResult.livenessStatus,
+            startResult.provider,
+            startResult.providerReference,
+            startResult.providerCode,
+            startResult.rejectionReason,
+          ],
         );
 
         await db.query(
           `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
            VALUES ($1, 'user', $2, $3, 'kyc_submitted_intl', 'kyc_record', $4, $5::jsonb)`,
-          [uid, user.email, ip, uid, JSON.stringify({ documentType, country: country?.toUpperCase() || user.country })],
+          [uid, user.email, ip, uid, JSON.stringify({ documentType, country: country?.toUpperCase() || user.country, provider: startResult.provider })],
         );
 
         await notifications.notifyUser({
@@ -1330,12 +1572,12 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         });
 
         return res.status(202).json({
-          status: 'pending',
+          status: startResult.status,
           kycRegion: 'INTL',
           documentType,
           documentMasked,
-          livenessStatus: 'submitted',
-          rejectionReason: '',
+          livenessStatus: startResult.livenessStatus,
+          rejectionReason: startResult.rejectionReason,
           message: 'International KYC and liveness capture submitted and awaiting compliance review.',
         });
       }
@@ -1352,7 +1594,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         (nin && bvn ? 'both' : bvn ? 'bvn' : nin ? 'nin' : null);
 
       if (!inferredType) {
-        return res.status(400).json({ error: 'Provide either a 11-digit BVN, 11-digit NIN, or both.' });
+        return res.status(400).json({ error: 'Provide either an 11-digit BVN or 11-digit NIN.' });
       }
       if ((inferredType === 'bvn' || inferredType === 'both') && !/^\d{11}$/.test(bvn)) {
         return res.status(400).json({ error: 'BVN must be exactly 11 digits.' });
@@ -1368,14 +1610,14 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       const ninHash = nin ? hashKycValue(nin) : '';
       const bvnHash = bvn ? hashKycValue(bvn) : '';
 
-      const initialStatus = kycProvider.isConfigured() ? 'in_progress' : 'pending';
+      const initialStatus = regionProvider.isConfigured() ? 'in_progress' : 'pending';
 
       await db.query(
         `INSERT INTO kyc_records (
            user_id, status, kyc_region, ng_id_type, nin_masked, nin_encrypted, nin_hash,
            bvn_masked, bvn_encrypted, bvn_hash, dob, liveness_status, provider, provider_code, rejection_reason
          )
-         VALUES ($1, $2, 'NG', $3, $4, $5, $6, $7, $8, $9, $10, 'submitted', 'dojah', '', '')
+         VALUES ($1, $2, 'NG', $3, $4, $5, $6, $7, $8, $9, $10, 'submitted', $11, '', '')
          ON CONFLICT (user_id) DO UPDATE SET
            status = EXCLUDED.status,
            kyc_region = 'NG',
@@ -1388,12 +1630,24 @@ export function createPaySplitApp(deps: AppDependencies): Express {
            bvn_hash = EXCLUDED.bvn_hash,
            dob = EXCLUDED.dob,
            liveness_status = 'submitted',
-           provider = 'dojah',
+           provider = EXCLUDED.provider,
            provider_code = '',
            rejection_reason = '',
            verified_at = NULL,
            updated_at = NOW()`,
-        [uid, initialStatus, inferredType, ninMasked, ninEncrypted, ninHash, bvnMasked, bvnEncrypted, bvnHash, dob],
+        [
+          uid,
+          initialStatus,
+          inferredType,
+          ninMasked,
+          ninEncrypted,
+          ninHash,
+          bvnMasked,
+          bvnEncrypted,
+          bvnHash,
+          dob,
+          regionProvider.providerName,
+        ],
       );
 
       await notifications.notifyUser({
@@ -1404,105 +1658,36 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         message: `Your Nigerian identity verification (${inferredType.toUpperCase()}${bvnMasked ? ` BVN ${bvnMasked}` : ''}${ninMasked ? ` NIN ${ninMasked}` : ''}) and liveness selfie were received.`,
       });
 
-      if (!kycProvider.isConfigured()) {
-        await db.query(
-          `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
-           VALUES ($1, 'user', $2, $3, 'kyc_submitted_pending_review', 'kyc_record', $4, $5::jsonb)`,
-          [uid, user.email, ip, uid, JSON.stringify({ kycRegion: 'NG', ngIdType: inferredType, dojahConfigured: false })],
-        );
-        return res.status(202).json({
-          status: 'pending',
-          kycRegion: 'NG',
-          ngIdType: inferredType,
-          livenessStatus: 'submitted',
-          ninMasked,
-          bvnMasked,
-          providerCode: '',
-          rejectionReason: '',
-          dojahConfigured: false,
-          message: 'KYC details and liveness capture saved as pending. Configure Dojah keys or approve via Admin Console to enable financial actions.',
-        });
-      }
-
       try {
-        let finalStatus: 'verified' | 'requires_review' | 'rejected' = 'verified';
-        let livenessStatus: 'passed' | 'failed' = 'passed';
-        let confidence = 95;
-        let providerRef = '';
-        let providerCode = 'VERIFIED';
-        let rejectionReason = '';
+        const result = await regionProvider.startKyc({
+          region: 'NG',
+          ngIdType: inferredType,
+          bvn,
+          nin,
+          firstName: user.first_name,
+          lastName: user.last_name,
+          dob,
+          selfieBase64,
+        });
 
-        if (inferredType === 'both') {
-          const bvnCheck = await kycProvider.verifyBvn({
-            bvn,
-            firstName: user.first_name,
-            lastName: user.last_name,
-            dob,
+        if (result.deferredToReview) {
+          await db.query(
+            `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
+             VALUES ($1, 'user', $2, $3, 'kyc_submitted_pending_review', 'kyc_record', $4, $5::jsonb)`,
+            [uid, user.email, ip, uid, JSON.stringify({ kycRegion: 'NG', ngIdType: inferredType, dojahConfigured: false })],
+          );
+          return res.status(202).json({
+            status: 'pending',
+            kycRegion: 'NG',
+            ngIdType: inferredType,
+            livenessStatus: 'submitted',
+            ninMasked,
+            bvnMasked,
+            providerCode: '',
+            rejectionReason: '',
+            dojahConfigured: false,
+            message: 'KYC details and liveness capture saved as pending. Configure Dojah keys or approve via Admin Console to enable financial actions.',
           });
-          const ninSelfieCheck = await kycProvider.verifyNinWithSelfie({
-            nin,
-            selfieBase64,
-            threshold: 85,
-          });
-          const verified = bvnCheck.matched && ninSelfieCheck.matched;
-          finalStatus = verified
-            ? 'verified'
-            : bvnCheck.matched || ninSelfieCheck.confidence >= 65
-              ? 'requires_review'
-              : 'rejected';
-          livenessStatus = ninSelfieCheck.matched ? 'passed' : 'failed';
-          confidence = ninSelfieCheck.confidence;
-          providerRef = ninSelfieCheck.referenceId || bvnCheck.referenceId;
-          providerCode = verified
-            ? 'VERIFIED'
-            : !bvnCheck.matched
-              ? bvnCheck.providerCode
-              : ninSelfieCheck.providerCode;
-          rejectionReason = verified
-            ? ''
-            : !bvnCheck.matched
-              ? 'BVN name/date-of-birth record did not match user profile.'
-              : 'Selfie liveness match confidence fell below verification threshold.';
-        } else if (inferredType === 'nin') {
-          const ninSelfieCheck = await kycProvider.verifyNinWithSelfie({
-            nin,
-            selfieBase64,
-            threshold: 85,
-          });
-          finalStatus = ninSelfieCheck.matched
-            ? 'verified'
-            : ninSelfieCheck.confidence >= 65
-              ? 'requires_review'
-              : 'rejected';
-          livenessStatus = ninSelfieCheck.matched ? 'passed' : 'failed';
-          confidence = ninSelfieCheck.confidence;
-          providerRef = ninSelfieCheck.referenceId;
-          providerCode = ninSelfieCheck.providerCode;
-          rejectionReason = ninSelfieCheck.matched
-            ? ''
-            : 'NIN selfie liveness check fell below verification threshold.';
-        } else {
-          const bvnSelfieCheck = await kycProvider.verifyBvnWithSelfie({
-            bvn,
-            firstName: user.first_name,
-            lastName: user.last_name,
-            dob,
-            selfieBase64,
-          });
-          finalStatus = bvnSelfieCheck.matched
-            ? 'verified'
-            : bvnSelfieCheck.providerCode === 'BVN_MISMATCH'
-              ? 'requires_review'
-              : 'rejected';
-          livenessStatus = bvnSelfieCheck.matched ? 'passed' : 'failed';
-          confidence = bvnSelfieCheck.confidence;
-          providerRef = bvnSelfieCheck.referenceId;
-          providerCode = bvnSelfieCheck.providerCode;
-          rejectionReason = bvnSelfieCheck.matched
-            ? ''
-            : bvnSelfieCheck.providerCode === 'BVN_MISMATCH'
-              ? 'BVN name/date-of-birth record did not match user profile.'
-              : 'BVN identity or liveness verification failed.';
         }
 
         await db.query(
@@ -1516,44 +1701,63 @@ export function createPaySplitApp(deps: AppDependencies): Express {
                verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE NULL END,
                updated_at = NOW()
            WHERE user_id = $7`,
-          [finalStatus, livenessStatus, confidence, providerRef, providerCode, rejectionReason, uid],
+          [
+            result.status,
+            result.livenessStatus,
+            result.livenessConfidence,
+            result.providerReference,
+            result.providerCode,
+            result.rejectionReason,
+            uid,
+          ],
         );
-        if (finalStatus === 'verified') {
+        if (result.status === 'verified') {
           await enqueueHeldSalaryCycles(uid);
         }
 
         await db.query(
           `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
            VALUES ($1, 'user', $2, $3, 'kyc_checked', 'kyc_record', $4, $5::jsonb)`,
-          [uid, user.email, ip, uid, JSON.stringify({ status: finalStatus, ngIdType: inferredType, livenessStatus, providerCode })],
+          [
+            uid,
+            user.email,
+            ip,
+            uid,
+            JSON.stringify({
+              status: result.status,
+              ngIdType: inferredType,
+              livenessStatus: result.livenessStatus,
+              providerCode: result.providerCode,
+            }),
+          ],
         );
 
         await notifications.notifyUser({
           userId: uid,
           email: user.email,
-          category: finalStatus === 'verified' ? 'kyc_verified' : 'kyc_rejected',
+          category: result.status === 'verified' ? 'kyc_verified' : 'kyc_rejected',
           title:
-            finalStatus === 'verified'
+            result.status === 'verified'
               ? 'KYC Verification Approved'
-              : finalStatus === 'requires_review'
+              : result.status === 'requires_review'
                 ? 'KYC Requires Additional Review'
                 : 'KYC Verification Unsuccessful',
           message:
-            finalStatus === 'verified'
+            result.status === 'verified'
               ? 'Your identity and liveness checks passed. Virtual collection account & disbursements are now enabled.'
-              : rejectionReason,
+              : result.rejectionReason,
         });
 
         return res.json({
-          status: finalStatus,
+          status: result.status,
           kycRegion: 'NG',
           ngIdType: inferredType,
-          livenessStatus,
-          livenessConfidence: confidence,
+          livenessStatus: result.livenessStatus,
+          livenessConfidence: result.livenessConfidence,
           ninMasked,
           bvnMasked,
-          providerCode,
-          rejectionReason,
+          providerCode: result.providerCode,
+          rejectionReason: result.rejectionReason,
         });
       } catch (err) {
         if (err instanceof ProviderApiError) {
@@ -1577,43 +1781,35 @@ export function createPaySplitApp(deps: AppDependencies): Express {
   app.post('/api/v1/kyc/callback', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const uid = req.authUser!.id;
-      const kycRes = await db.query<{ provider_reference: string; status: string }>(
-        `SELECT provider_reference, status FROM kyc_records WHERE user_id = $1`,
+      const kycRes = await db.query<{ provider_reference: string; status: string; kyc_region: KycRegion }>(
+        `SELECT provider_reference, status, kyc_region FROM kyc_records WHERE user_id = $1`,
         [uid],
       );
       const ref = kycRes.rows[0]?.provider_reference;
       if (!ref) {
-        return res.status(400).json({ error: 'No Dojah verification reference found for this user.' });
+        return res.status(400).json({ error: 'No KYC verification reference found for this user.' });
       }
-      const statusResult = await kycProvider.getVerificationStatus(ref);
-      const lower = statusResult.status.toLowerCase();
-      const mapped =
-        lower === 'completed' || lower === 'verified'
-          ? 'verified'
-          : lower === 'failed' || lower === 'rejected'
-            ? 'rejected'
-            : lower === 'review' || lower === 'requires_review'
-              ? 'requires_review'
-              : 'pending';
+      const provider = verificationRouter.resolve(kycRes.rows[0]?.kyc_region ?? 'NG');
+      const statusResult = await provider.getStatus(ref);
       await db.query(
         `UPDATE kyc_records SET status = $1, verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE verified_at END, updated_at = NOW() WHERE user_id = $2`,
-        [mapped, uid],
+        [statusResult.status, uid],
       );
-      if (mapped === 'verified') {
+      if (statusResult.status === 'verified') {
         await enqueueHeldSalaryCycles(uid);
       }
-      res.json({ status: mapped, providerStatus: statusResult.status });
+      res.json({ status: statusResult.status, providerStatus: statusResult.providerStatus });
     } catch (err) {
       next(err);
     }
   });
 
-  // Beneficiaries (Categories + Verified Bank Resolution + In-Use Delete Guard)
+  // Beneficiaries (Categories + Narration + Verified Bank Resolution + Detail View + In-Use Delete Guard)
   app.get('/api/v1/beneficiaries', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const uid = req.authUser!.id;
       const rows = await db.query(
-        `SELECT b.id, b.name, b.category, b.relationship, b.bank_code, b.bank_name,
+        `SELECT b.id, b.name, b.category, b.relationship, b.narration, b.bank_code, b.bank_name,
                 b.account_number, b.account_name, b.is_verified, b.is_active, b.created_at,
                 (SELECT COUNT(*) FROM allocation_rules ar WHERE ar.beneficiary_id = b.id) AS linked_rules_count
          FROM beneficiaries b WHERE b.user_id = $1 ORDER BY b.created_at DESC`,
@@ -1625,15 +1821,82 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           name: b.name,
           category: b.category || 'Other',
           relationship: b.relationship,
+          narration: b.narration ?? '',
           bankCode: b.bank_code,
           bankName: b.bank_name,
           accountNumber: b.account_number,
+          accountNumberMasked: maskIdentityNumber(String(b.account_number)),
           accountName: b.account_name,
           isVerified: Boolean(b.is_verified),
           isActive: b.is_active,
           linkedRulesCount: Number(b.linked_rules_count ?? 0),
           createdAt: b.created_at,
         })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/v1/beneficiaries/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!isValidUuid(req.params.id)) return res.status(400).json({ error: 'Invalid beneficiary ID' });
+      const uid = req.authUser!.id;
+      const bRes = await db.query(
+        `SELECT id, name, category, relationship, narration, bank_code, bank_name,
+                account_number, account_name, is_verified, is_active, created_at
+         FROM beneficiaries WHERE id = $1 AND user_id = $2`,
+        [req.params.id, uid],
+      );
+      if (bRes.rows.length === 0) return res.status(404).json({ error: 'Beneficiary not found' });
+      const b = bRes.rows[0];
+
+      const [rules, txRes, statsRes] = await Promise.all([
+        splitService.loadUserAllocationRules(db, uid),
+        db.query(
+          `SELECT id, salary_cycle_id, tx_type, destination_label, amount_kobo, currency,
+                  status, provider, provider_reference, failure_reason, retry_count, created_at, updated_at
+           FROM payment_transactions
+           WHERE beneficiary_id = $1 AND user_id = $2
+           ORDER BY created_at DESC LIMIT 50`,
+          [b.id, uid],
+        ),
+        db.query<{ total_allocated: string; pending_kobo: string; tx_count: string }>(
+          `SELECT
+             COALESCE(SUM(amount_kobo) FILTER (WHERE status = 'successful'), 0) AS total_allocated,
+             COALESCE(SUM(amount_kobo) FILTER (WHERE status IN ('pending', 'processing', 'unknown', 'reconciliation_required')), 0) AS pending_kobo,
+             COUNT(*) AS tx_count
+           FROM payment_transactions WHERE beneficiary_id = $1 AND user_id = $2`,
+          [b.id, uid],
+        ),
+      ]);
+
+      const linkedRule = rules.find((r) => r.beneficiaryId === b.id) ?? null;
+      const st = statsRes.rows[0];
+
+      res.json({
+        beneficiary: {
+          id: b.id,
+          name: b.name,
+          category: b.category || 'Other',
+          relationship: b.relationship,
+          narration: b.narration ?? '',
+          bankCode: b.bank_code,
+          bankName: b.bank_name,
+          accountNumber: b.account_number,
+          accountNumberMasked: maskIdentityNumber(String(b.account_number)),
+          accountName: b.account_name,
+          isVerified: Boolean(b.is_verified),
+          isActive: b.is_active,
+          createdAt: b.created_at,
+        },
+        stats: {
+          totalAllocatedKobo: Number(st?.total_allocated ?? 0),
+          pendingKobo: Number(st?.pending_kobo ?? 0),
+          transferCount: Number(st?.tx_count ?? 0),
+        },
+        linkedRule,
+        transactions: txRes.rows.map(mapTxRow),
       });
     } catch (err) {
       next(err);
@@ -1664,6 +1927,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     name: z.string().trim().min(2).max(100),
     category: z.enum(BENEFICIARY_CATEGORIES).optional().default('Other'),
     relationship: z.string().trim().max(60).optional().default(''),
+    narration: z.string().trim().max(100).optional().default(''),
     bankCode: z.string().trim().min(2).max(20),
     bankName: z.string().trim().min(2).max(100),
     accountNumber: z.string().regex(/^\d{10}$/, 'NUBAN account number must be 10 digits'),
@@ -1688,10 +1952,10 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
 
       const inserted = await db.query(
-        `INSERT INTO beneficiaries (user_id, name, category, relationship, bank_code, bank_name, account_number, account_name, is_verified)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id, name, category, relationship, bank_code, bank_name, account_number, account_name, is_verified, is_active, created_at`,
-        [uid, d.name, d.category, d.relationship, d.bankCode, d.bankName, d.accountNumber, verifiedAccountName, isVerified],
+        `INSERT INTO beneficiaries (user_id, name, category, relationship, narration, bank_code, bank_name, account_number, account_name, is_verified)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id, name, category, relationship, narration, bank_code, bank_name, account_number, account_name, is_verified, is_active, created_at`,
+        [uid, d.name, d.category, d.relationship, d.narration, d.bankCode, d.bankName, d.accountNumber, verifiedAccountName, isVerified],
       );
       const b = inserted.rows[0];
       res.status(201).json({
@@ -1700,9 +1964,11 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           name: b.name,
           category: b.category,
           relationship: b.relationship,
+          narration: b.narration ?? '',
           bankCode: b.bank_code,
           bankName: b.bank_name,
           accountNumber: b.account_number,
+          accountNumberMasked: maskIdentityNumber(String(b.account_number)),
           accountName: b.account_name,
           isVerified: Boolean(b.is_verified),
           isActive: b.is_active,
@@ -1748,19 +2014,21 @@ export function createPaySplitApp(deps: AppDependencies): Express {
          SET name = COALESCE($1, name),
              category = COALESCE($2, category),
              relationship = COALESCE($3, relationship),
-             bank_code = COALESCE($4, bank_code),
-             bank_name = COALESCE($5, bank_name),
-             account_number = COALESCE($6, account_number),
-             account_name = COALESCE($7, account_name),
-             is_verified = $8,
-             is_active = COALESCE($9, is_active),
+             narration = COALESCE($4, narration),
+             bank_code = COALESCE($5, bank_code),
+             bank_name = COALESCE($6, bank_name),
+             account_number = COALESCE($7, account_number),
+             account_name = COALESCE($8, account_name),
+             is_verified = $9,
+             is_active = COALESCE($10, is_active),
              updated_at = NOW()
-         WHERE id = $10 AND user_id = $11
-         RETURNING id, name, category, relationship, bank_code, bank_name, account_number, account_name, is_verified, is_active, created_at`,
+         WHERE id = $11 AND user_id = $12
+         RETURNING id, name, category, relationship, narration, bank_code, bank_name, account_number, account_name, is_verified, is_active, created_at`,
         [
           d.name ?? null,
           d.category ?? null,
           d.relationship ?? null,
+          d.narration ?? null,
           d.bankCode ?? null,
           d.bankName ?? null,
           d.accountNumber ?? null,
@@ -1778,9 +2046,11 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           name: b.name,
           category: b.category,
           relationship: b.relationship,
+          narration: b.narration ?? '',
           bankCode: b.bank_code,
           bankName: b.bank_name,
           accountNumber: b.account_number,
+          accountNumberMasked: maskIdentityNumber(String(b.account_number)),
           accountName: b.account_name,
           isVerified: Boolean(b.is_verified),
           isActive: b.is_active,
@@ -1824,13 +2094,13 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     }
   });
 
-  // Internal Wallets (multi-wallet + categories + KYC-gated withdrawals + in-use delete guard)
+  // Internal Wallets (multi-wallet + categories + description + detail view + KYC-gated withdrawals + guards)
   app.get('/api/v1/wallets', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const uid = req.authUser!.id;
       const reconciliation = await db.transaction((c) => reconcileUserBalances(c, uid));
       const rows = await db.query(
-        `SELECT sw.id, sw.name, sw.category, sw.target_kobo, sw.balance_kobo, sw.status, sw.created_at,
+        `SELECT sw.id, sw.name, sw.category, sw.description, sw.accent_color, sw.target_kobo, sw.balance_kobo, sw.status, sw.created_at,
                 (SELECT COUNT(*) FROM allocation_rules ar WHERE ar.savings_wallet_id = sw.id) AS linked_rules_count
          FROM savings_wallets sw WHERE sw.user_id = $1 ORDER BY sw.created_at ASC`,
         [uid],
@@ -1839,6 +2109,8 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         id: w.id,
         name: w.name,
         category: w.category || 'Savings',
+        description: w.description || '',
+        accentColor: w.accent_color || 'green',
         targetKobo: Number(w.target_kobo),
         balanceKobo: rows.rows.length === 1 ? reconciliation.savingsKobo : Number(w.balance_kobo),
         status: w.status,
@@ -1855,9 +2127,91 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     }
   });
 
+  app.get('/api/v1/wallets/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!isValidUuid(req.params.id)) return res.status(400).json({ error: 'Invalid wallet ID' });
+      const uid = req.authUser!.id;
+      const wRes = await db.query(
+        `SELECT id, name, category, description, accent_color, target_kobo, balance_kobo, status, created_at
+         FROM savings_wallets WHERE id = $1 AND user_id = $2`,
+        [req.params.id, uid],
+      );
+      if (wRes.rows.length === 0) return res.status(404).json({ error: 'Wallet not found' });
+      const w = wRes.rows[0];
+
+      const [countRes, reconciliation, rules, txRes, statsRes, caRes] = await Promise.all([
+        db.query<{ cnt: string }>(`SELECT COUNT(*) AS cnt FROM savings_wallets WHERE user_id = $1`, [uid]),
+        db.transaction((c) => reconcileUserBalances(c, uid)),
+        splitService.loadUserAllocationRules(db, uid),
+        db.query(
+          `SELECT id, salary_cycle_id, tx_type, destination_label, amount_kobo, currency,
+                  status, provider, provider_reference, failure_reason, retry_count, created_at, updated_at
+           FROM payment_transactions
+           WHERE savings_wallet_id = $1 AND user_id = $2
+           ORDER BY created_at DESC LIMIT 50`,
+          [w.id, uid],
+        ),
+        db.query<{
+          allocated_kobo: string;
+          moved_back_kobo: string;
+          pending_kobo: string;
+        }>(
+          `SELECT
+             COALESCE(SUM(amount_kobo) FILTER (WHERE tx_type = 'savings_transfer' AND status = 'successful'), 0) AS allocated_kobo,
+             COALESCE(SUM(amount_kobo) FILTER (WHERE tx_type = 'wallet_withdrawal' AND status = 'successful'), 0) AS moved_back_kobo,
+             COALESCE(SUM(amount_kobo) FILTER (WHERE tx_type = 'savings_transfer' AND status IN ('pending', 'processing', 'unknown', 'reconciliation_required')), 0) AS pending_kobo
+           FROM payment_transactions WHERE savings_wallet_id = $1 AND user_id = $2`,
+          [w.id, uid],
+        ),
+        db.query(
+          `SELECT account_number, bank_name, account_name FROM collection_accounts WHERE user_id = $1`,
+          [uid],
+        ),
+      ]);
+
+      const singleWallet = Number(countRes.rows[0]?.cnt ?? 1) === 1;
+      const availableBalanceKobo = singleWallet ? reconciliation.savingsKobo : Number(w.balance_kobo);
+      const st = statsRes.rows[0];
+      const linkedRule = rules.find((r) => r.savingsWalletId === w.id) ?? null;
+
+      res.json({
+        wallet: {
+          id: w.id,
+          name: w.name,
+          category: w.category || 'Savings',
+          description: w.description || '',
+          accentColor: w.accent_color || 'green',
+          targetKobo: Number(w.target_kobo),
+          balanceKobo: availableBalanceKobo,
+          status: w.status,
+          createdAt: w.created_at,
+        },
+        stats: {
+          availableBalanceKobo,
+          totalAllocatedKobo: Number(st?.allocated_kobo ?? 0),
+          totalMovedBackKobo: Number(st?.moved_back_kobo ?? 0),
+          pendingKobo: Number(st?.pending_kobo ?? 0),
+        },
+        destinationCollectionAccount: caRes.rows[0]
+          ? {
+              accountNumber: caRes.rows[0].account_number,
+              bankName: caRes.rows[0].bank_name,
+              accountName: caRes.rows[0].account_name,
+            }
+          : null,
+        linkedRule,
+        transactions: txRes.rows.map(mapTxRow),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   const walletSchema = z.object({
     name: z.string().trim().min(2).max(100),
     category: z.enum(WALLET_CATEGORIES).optional().default('Savings'),
+    description: z.string().trim().max(200).optional().default(''),
+    accentColor: z.enum(WALLET_ACCENT_COLORS).optional().default('green'),
     targetKobo: z.number().int().min(0).max(1_000_000_000_000).optional().default(0),
     status: z.enum(['active', 'paused']).optional().default('active'),
   });
@@ -1871,10 +2225,10 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       const uid = req.authUser!.id;
       const d = parsed.data;
       const inserted = await db.query(
-        `INSERT INTO savings_wallets (user_id, name, category, target_kobo, balance_kobo, status)
-         VALUES ($1, $2, $3, $4, 0, $5)
-         RETURNING id, name, category, target_kobo, balance_kobo, status, created_at`,
-        [uid, d.name, d.category, d.targetKobo, d.status],
+        `INSERT INTO savings_wallets (user_id, name, category, description, accent_color, target_kobo, balance_kobo, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 0, $7)
+         RETURNING id, name, category, description, accent_color, target_kobo, balance_kobo, status, created_at`,
+        [uid, d.name, d.category, d.description, d.accentColor, d.targetKobo, d.status],
       );
       const w = inserted.rows[0];
       res.status(201).json({
@@ -1882,6 +2236,8 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           id: w.id,
           name: w.name,
           category: w.category,
+          description: w.description || '',
+          accentColor: w.accent_color || 'green',
           targetKobo: Number(w.target_kobo),
           balanceKobo: Number(w.balance_kobo),
           status: w.status,
@@ -1907,12 +2263,23 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         `UPDATE savings_wallets
          SET name = COALESCE($1, name),
              category = COALESCE($2, category),
-             target_kobo = COALESCE($3, target_kobo),
-             status = COALESCE($4, status),
+             description = COALESCE($3, description),
+             accent_color = COALESCE($4, accent_color),
+             target_kobo = COALESCE($5, target_kobo),
+             status = COALESCE($6, status),
              updated_at = NOW()
-         WHERE id = $5 AND user_id = $6
-         RETURNING id, name, category, target_kobo, balance_kobo, status, created_at`,
-        [d.name ?? null, d.category ?? null, d.targetKobo ?? null, d.status ?? null, req.params.id, uid],
+         WHERE id = $7 AND user_id = $8
+         RETURNING id, name, category, description, accent_color, target_kobo, balance_kobo, status, created_at`,
+        [
+          d.name ?? null,
+          d.category ?? null,
+          d.description ?? null,
+          d.accentColor ?? null,
+          d.targetKobo ?? null,
+          d.status ?? null,
+          req.params.id,
+          uid,
+        ],
       );
       if (updated.rows.length === 0) return res.status(404).json({ error: 'Wallet not found' });
       const w = updated.rows[0];
@@ -1921,6 +2288,8 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           id: w.id,
           name: w.name,
           category: w.category,
+          description: w.description || '',
+          accentColor: w.accent_color || 'green',
           targetKobo: Number(w.target_kobo),
           balanceKobo: Number(w.balance_kobo),
           status: w.status,
@@ -1948,6 +2317,18 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           code: 'WALLET_HAS_BALANCE',
         });
       }
+      const pendingTxRes = await db.query<{ cnt: string }>(
+        `SELECT COUNT(*) AS cnt FROM payment_transactions
+         WHERE savings_wallet_id = $1 AND user_id = $2
+           AND status IN ('pending', 'processing', 'unknown', 'reconciliation_required')`,
+        [req.params.id, uid],
+      );
+      if (Number(pendingTxRes.rows[0]?.cnt ?? 0) > 0) {
+        return res.status(409).json({
+          error: 'Wait for pending wallet transactions to settle before deleting this wallet.',
+          code: 'WALLET_PENDING_TRANSACTIONS',
+        });
+      }
       const ruleCountRes = await db.query<{ cnt: string }>(
         `SELECT COUNT(*) AS cnt FROM allocation_rules WHERE savings_wallet_id = $1 AND user_id = $2`,
         [req.params.id, uid],
@@ -1962,6 +2343,45 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
       await db.query(`DELETE FROM savings_wallets WHERE id = $1 AND user_id = $2`, [req.params.id, uid]);
       res.json({ deleted: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/v1/wallets/:id/withdraw-preview', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!isValidUuid(req.params.id)) return res.status(400).json({ error: 'Invalid wallet ID' });
+      const uid = req.authUser!.id;
+      const amountKobo = Number(req.query.amountKobo || 0);
+      if (!Number.isSafeInteger(amountKobo) || amountKobo <= 0) {
+        return res.status(400).json({ error: 'amountKobo must be a positive integer.' });
+      }
+      const [wRes, caRes] = await Promise.all([
+        db.query<{ id: string; name: string; balance_kobo: string }>(
+          `SELECT id, name, balance_kobo FROM savings_wallets WHERE id = $1 AND user_id = $2`,
+          [req.params.id, uid],
+        ),
+        db.query<{ account_number: string; bank_name: string }>(
+          `SELECT account_number, bank_name FROM collection_accounts WHERE user_id = $1`,
+          [uid],
+        ),
+      ]);
+      if (wRes.rows.length === 0) return res.status(404).json({ error: 'Wallet not found' });
+      const wallet = wRes.rows[0];
+      const available = Number(wallet.balance_kobo);
+      if (amountKobo > available) {
+        return res.status(400).json({ error: 'Requested amount exceeds available wallet balance.' });
+      }
+      res.json({
+        sourceWallet: { id: wallet.id, name: wallet.name, availableBalanceKobo: available },
+        destinationAccount: caRes.rows[0]
+          ? `${caRes.rows[0].bank_name} (${maskIdentityNumber(caRes.rows[0].account_number)})`
+          : 'PaySplit Salary Collection Account',
+        amountKobo,
+        feeKobo: 0,
+        netAmountKobo: amountKobo,
+        remainingWalletBalanceKobo: available - amountKobo,
+      });
     } catch (err) {
       next(err);
     }
@@ -2082,11 +2502,70 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     }
   });
 
-  // Allocation Rules & Preview (max 1 rule per destination, priority 1-10)
+  // Allocation Rules & Preview (max 1 rule per destination, priority 1-10, active/paused/draft lifecycle)
   app.get('/api/v1/rules', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const rules = await splitService.loadUserAllocationRules(db, req.authUser!.id);
       res.json({ rules });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/v1/rules/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!isValidUuid(req.params.id)) return res.status(400).json({ error: 'Invalid rule ID' });
+      const uid = req.authUser!.id;
+      const rules = await splitService.loadUserAllocationRules(db, uid);
+      const rule = rules.find((r) => r.id === req.params.id);
+      if (!rule) return res.status(404).json({ error: 'Rule not found' });
+
+      const execRes = await db.query<{
+        id: string;
+        salary_cycle_id: string;
+        amount_kobo: string;
+        status: string;
+        skip_reason: string;
+        created_at: string;
+        cycle_ref: string;
+        gross_amount_kobo: string;
+        received_at: string;
+        tx_id: string | null;
+        tx_status: string | null;
+        provider_reference: string | null;
+      }>(
+        `SELECT a.id, a.salary_cycle_id, a.amount_kobo, a.status, a.skip_reason, a.created_at,
+                sc.provider_reference AS cycle_ref, sc.gross_amount_kobo, sc.received_at,
+                pt.id AS tx_id, pt.status AS tx_status, pt.provider_reference
+         FROM allocations a
+         JOIN salary_cycles sc ON sc.id = a.salary_cycle_id
+         LEFT JOIN payment_transactions pt ON pt.allocation_id = a.id
+         WHERE a.allocation_rule_id = $1 AND a.user_id = $2
+         ORDER BY a.created_at DESC LIMIT 50`,
+        [rule.id, uid],
+      );
+
+      const totalAllocatedKobo = execRes.rows
+        .filter((e) => e.status === 'completed')
+        .reduce((acc, e) => acc + Number(e.amount_kobo), 0);
+
+      res.json({
+        rule,
+        totalAllocatedKobo,
+        executions: execRes.rows.map((e) => ({
+          id: e.id,
+          salaryCycleId: e.salary_cycle_id,
+          cycleReference: e.cycle_ref,
+          cycleGrossAmountKobo: Number(e.gross_amount_kobo),
+          amountKobo: Number(e.amount_kobo),
+          status: e.status,
+          skipReason: e.skip_reason ?? '',
+          paymentTransactionId: e.tx_id,
+          transferStatus: e.tx_status,
+          providerReference: e.provider_reference,
+          executedAt: e.created_at,
+        })),
+      });
     } catch (err) {
       next(err);
     }
@@ -2101,7 +2580,8 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     fixedAmountKobo: z.number().int().positive().nullable().optional(),
     percentageBps: z.number().int().min(1).max(10000).nullable().optional(),
     priority: z.number().int().min(1, 'Priority must be between 1 and 10').max(10, 'Priority must be between 1 and 10').default(1),
-    isActive: z.boolean().default(true),
+    isActive: z.boolean().optional(),
+    status: z.enum(['active', 'paused', 'draft']).optional(),
   });
 
   app.post('/api/v1/rules', requireAuth, async (req: AuthenticatedRequest, res, next) => {
@@ -2112,6 +2592,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
       const uid = req.authUser!.id;
       const d = parsed.data;
+      const resolvedStatus: 'active' | 'paused' | 'draft' =
+        d.status ?? (d.isActive === false ? 'paused' : 'active');
+      const resolvedIsActive = resolvedStatus === 'active';
 
       let savingsWalletId: string | null = null;
       let beneficiaryId: string | null = null;
@@ -2177,7 +2660,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         return res.status(400).json({ error: 'Percentage rule requires 1 to 10000 basis points.' });
       }
 
-      if (d.isActive && d.ruleType === 'percentage') {
+      if (resolvedIsActive && d.ruleType === 'percentage') {
         const existingRules = await splitService.loadUserAllocationRules(db, uid);
         const currentBps = existingRules
           .filter((r) => r.isActive && r.ruleType === 'percentage')
@@ -2192,9 +2675,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       const inserted = await db.query<{ id: string }>(
         `INSERT INTO allocation_rules (
            user_id, name, destination_type, beneficiary_id, savings_wallet_id,
-           rule_type, fixed_amount_kobo, percentage_bps, priority, is_active
+           rule_type, fixed_amount_kobo, percentage_bps, priority, is_active, status
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id`,
         [
           uid,
@@ -2206,7 +2689,8 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           d.ruleType === 'fixed' ? d.fixedAmountKobo : null,
           d.ruleType === 'percentage' ? d.percentageBps : null,
           d.priority,
-          d.isActive,
+          resolvedIsActive,
+          resolvedStatus,
         ],
       );
 
@@ -2239,6 +2723,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         percentage_bps: number | null;
         priority: number;
         is_active: boolean;
+        status: 'active' | 'paused' | 'draft' | null;
       }>(`SELECT * FROM allocation_rules WHERE id = $1 AND user_id = $2`, [req.params.id, uid]);
 
       if (existingRes.rows.length === 0) return res.status(404).json({ error: 'Rule not found' });
@@ -2247,7 +2732,10 @@ export function createPaySplitApp(deps: AppDependencies): Express {
 
       const nextRuleType = d.ruleType ?? cur.rule_type;
       const nextDestType = d.destinationType ?? cur.destination_type;
-      const nextIsActive = d.isActive ?? cur.is_active;
+      const curStatus = cur.status || (cur.is_active ? 'active' : 'paused');
+      const nextStatus: 'active' | 'paused' | 'draft' =
+        d.status ?? (d.isActive !== undefined ? (d.isActive ? 'active' : 'paused') : curStatus);
+      const nextIsActive = nextStatus === 'active';
 
       let nextBenId = cur.beneficiary_id;
       let nextSavId = cur.savings_wallet_id;
@@ -2338,9 +2826,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       await db.query(
         `UPDATE allocation_rules
          SET name = $1, destination_type = $2, beneficiary_id = $3, savings_wallet_id = $4,
-             rule_type = $5, fixed_amount_kobo = $6, percentage_bps = $7, priority = $8, is_active = $9,
+             rule_type = $5, fixed_amount_kobo = $6, percentage_bps = $7, priority = $8, is_active = $9, status = $10,
              updated_at = NOW()
-         WHERE id = $10 AND user_id = $11`,
+         WHERE id = $11 AND user_id = $12`,
         [
           d.name ?? cur.name,
           nextDestType,
@@ -2351,6 +2839,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           nextBps,
           d.priority ?? cur.priority,
           nextIsActive,
+          nextStatus,
           req.params.id,
           uid,
         ],
@@ -2389,6 +2878,82 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       const rules = await splitService.loadUserAllocationRules(db, req.authUser!.id);
       const preview = calculateAllocations(parsed.data.grossSalaryKobo, rules);
       res.json(preview);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/v1/allocations/eligible', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const uid = req.authUser!.id;
+      const [cyclesRes, rules, reconciliation] = await Promise.all([
+        db.query<{
+          id: string;
+          provider_reference: string;
+          gross_amount_kobo: string;
+          status: string;
+          received_at: string;
+        }>(
+          `SELECT id, provider_reference, gross_amount_kobo, status, received_at
+           FROM salary_cycles
+           WHERE user_id = $1 AND status IN ('received', 'partially_completed', 'failed')
+           ORDER BY received_at ASC`,
+          [uid],
+        ),
+        splitService.loadUserAllocationRules(db, uid),
+        db.transaction((c) => reconcileUserBalances(c, uid)),
+      ]);
+      const nextCycle = cyclesRes.rows[0] ?? null;
+      const preview = nextCycle
+        ? calculateAllocations(Number(nextCycle.gross_amount_kobo), rules)
+        : null;
+      res.json({
+        eligibleCycles: cyclesRes.rows.map((c) => ({
+          id: c.id,
+          providerReference: c.provider_reference,
+          grossAmountKobo: Number(c.gross_amount_kobo),
+          status: c.status,
+          receivedAt: c.received_at,
+        })),
+        collectionBalanceKobo: reconciliation.collectionKobo,
+        nextCyclePreview: preview,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/v1/allocations/run-now', requireAuth, sensitiveRateLimit, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const uid = req.authUser!.id;
+      await assertUserKycVerified(uid, 'manual_split_execution', 'salary_cycle', '', getClientIp(req));
+
+      const requestedCycleId =
+        typeof req.body?.salaryCycleId === 'string' && isValidUuid(req.body.salaryCycleId)
+          ? req.body.salaryCycleId
+          : null;
+
+      const cycleRes = requestedCycleId
+        ? await db.query<{ id: string }>(
+            `SELECT id FROM salary_cycles WHERE id = $1 AND user_id = $2`,
+            [requestedCycleId, uid],
+          )
+        : await db.query<{ id: string }>(
+            `SELECT id FROM salary_cycles
+             WHERE user_id = $1 AND status IN ('received', 'partially_completed', 'failed')
+             ORDER BY received_at ASC LIMIT 1`,
+            [uid],
+          );
+
+      if (cycleRes.rows.length === 0) {
+        return res.status(409).json({
+          error: 'No eligible unsplit or pending salary deposit is available to process.',
+          code: 'NO_ELIGIBLE_CYCLE',
+        });
+      }
+
+      const result = await splitService.processSalaryCycle(cycleRes.rows[0].id, uid, 'manual');
+      res.json(result);
     } catch (err) {
       next(err);
     }
@@ -2472,6 +3037,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       const uid = req.authUser!.id;
       const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
       const txType = typeof req.query.txType === 'string' ? req.query.txType.trim() : '';
+      const scope = typeof req.query.scope === 'string' ? req.query.scope.trim() : '';
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
       const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
       const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
@@ -2488,6 +3054,11 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       if (txType) {
         params.push(txType);
         clauses.push(`tx_type = $${params.length}`);
+      }
+      if (scope === 'wallet') {
+        clauses.push(`tx_type IN ('savings_transfer', 'wallet_withdrawal')`);
+      } else if (scope === 'beneficiary') {
+        clauses.push(`tx_type IN ('beneficiary_transfer', 'reversal')`);
       }
       if (q) {
         params.push(`%${q}%`);
@@ -2846,6 +3417,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         email: z.string().email().max(255),
         password: z.string().min(10, 'Admin password must be at least 10 characters').max(128),
         displayName: z.string().trim().min(2).max(80).optional().default('PaySplit Admin'),
+        firstName: z.string().trim().min(1).max(80).optional(),
+        lastName: z.string().trim().min(1).max(80).optional(),
+        phone: z.string().trim().max(20).optional().default(''),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -2853,15 +3427,27 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
       const email = parsed.data.email.toLowerCase();
       const passwordHash = await hashPassword(parsed.data.password);
+      const splitParts = parsed.data.displayName.split(/\s+/);
+      const firstName = parsed.data.firstName || splitParts[0] || 'PaySplit';
+      const lastName = parsed.data.lastName || splitParts.slice(1).join(' ') || 'Admin';
+      const displayName = parsed.data.displayName || `${firstName} ${lastName}`.trim();
       const admin = await db.transaction(async (client) => {
         await client.query('LOCK TABLE admin_accounts IN EXCLUSIVE MODE');
         const existing = await client.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM admin_accounts');
         if (Number(existing.rows[0]?.cnt ?? 0) > 0) return null;
-        const inserted = await client.query<{ id: string; email: string; display_name: string; token_version: number }>(
-          `INSERT INTO admin_accounts (email, password_hash, display_name, token_version)
-           VALUES ($1, $2, $3, 1)
-           RETURNING id, email, display_name, token_version`,
-          [email, passwordHash, parsed.data.displayName],
+        const inserted = await client.query<{
+          id: string;
+          email: string;
+          display_name: string;
+          first_name: string;
+          last_name: string;
+          phone: string;
+          token_version: number;
+        }>(
+          `INSERT INTO admin_accounts (email, password_hash, display_name, first_name, last_name, phone, token_version)
+           VALUES ($1, $2, $3, $4, $5, $6, 1)
+           RETURNING id, email, display_name, first_name, last_name, phone, token_version`,
+          [email, passwordHash, displayName, firstName, lastName, parsed.data.phone],
         );
         return inserted.rows[0] ?? null;
       });
@@ -2876,7 +3462,14 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       });
       res.status(201).json({
         token,
-        admin: { id: admin.id, email: admin.email, displayName: admin.display_name },
+        admin: {
+          id: admin.id,
+          email: admin.email,
+          displayName: admin.display_name,
+          firstName: admin.first_name,
+          lastName: admin.last_name,
+          phone: admin.phone,
+        },
       });
     } catch (err) {
       next(err);
@@ -3043,12 +3636,23 @@ export function createPaySplitApp(deps: AppDependencies): Express {
             id: 'env-admin',
             email: req.authUser!.email,
             displayName: 'PaySplit Compliance Admin',
+            firstName: 'Compliance',
+            lastName: 'Admin',
+            phone: '',
             managedByEnv: true,
           },
         });
       }
-      const aRes = await db.query<{ id: string; email: string; display_name: string; created_at: string }>(
-        `SELECT id, email, display_name, created_at FROM admin_accounts WHERE id = $1`,
+      const aRes = await db.query<{
+        id: string;
+        email: string;
+        display_name: string;
+        first_name: string;
+        last_name: string;
+        phone: string;
+        created_at: string;
+      }>(
+        `SELECT id, email, display_name, first_name, last_name, phone, created_at FROM admin_accounts WHERE id = $1`,
         [req.authUser!.id],
       );
       const a = aRes.rows[0];
@@ -3057,6 +3661,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           id: a.id,
           email: a.email,
           displayName: a.display_name,
+          firstName: a.first_name || a.display_name.split(/\s+/)[0] || '',
+          lastName: a.last_name || a.display_name.split(/\s+/).slice(1).join(' ') || '',
+          phone: a.phone || '',
           createdAt: a.created_at,
           managedByEnv: false,
         },
@@ -3071,33 +3678,95 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       if (req.authUser!.id === 'env-admin') {
         return res.status(400).json({ error: 'Environment-managed admin profile cannot be modified via API.' });
       }
-      const schema = z.object({
-        displayName: z.string().trim().min(2).max(80).optional(),
-        newPassword: z.string().min(10).max(128).optional(),
-      });
+      const schema = z
+        .object({
+          displayName: z.string().trim().min(2).max(80).optional(),
+          firstName: z.string().trim().min(1).max(80).optional(),
+          lastName: z.string().trim().min(1).max(80).optional(),
+          phone: z.string().trim().max(20).optional(),
+          currentPassword: z.string().optional(),
+          newPassword: z.string().min(10, 'Admin password must be at least 10 characters').max(128).optional(),
+          confirmPassword: z.string().optional(),
+        })
+        .refine(
+          (d) => d.confirmPassword === undefined || d.confirmPassword === d.newPassword,
+          { message: 'New passwords do not match', path: ['confirmPassword'] },
+        );
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
-        return res.status(400).json({ error: 'Invalid admin profile update', details: parsed.error.issues });
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid admin profile update',
+          details: parsed.error.issues,
+        });
       }
+      const curAdminRes = await db.query<{
+        password_hash: string;
+        first_name: string;
+        last_name: string;
+        display_name: string;
+      }>(`SELECT password_hash, first_name, last_name, display_name FROM admin_accounts WHERE id = $1`, [
+        req.authUser!.id,
+      ]);
+      const curAdmin = curAdminRes.rows[0];
+      if (!curAdmin) return res.status(404).json({ error: 'Admin account not found' });
+
+      if (parsed.data.newPassword && parsed.data.currentPassword !== undefined) {
+        if (!(await verifyPassword(parsed.data.currentPassword, curAdmin.password_hash))) {
+          return res.status(401).json({ error: 'Current password is incorrect.' });
+        }
+      }
+
+      const nextFirst = parsed.data.firstName ?? curAdmin.first_name;
+      const nextLast = parsed.data.lastName ?? curAdmin.last_name;
+      const computedDisplayName =
+        parsed.data.displayName ??
+        (parsed.data.firstName || parsed.data.lastName ? `${nextFirst} ${nextLast}`.trim() : null);
+
       const passwordHash = parsed.data.newPassword ? await hashPassword(parsed.data.newPassword) : null;
-      const updated = await db.query<{ id: string; email: string; display_name: string }>(
+      const updated = await db.query<{
+        id: string;
+        email: string;
+        display_name: string;
+        first_name: string;
+        last_name: string;
+        phone: string;
+      }>(
         `UPDATE admin_accounts
          SET display_name = COALESCE($1, display_name),
-             password_hash = COALESCE($2, password_hash),
+             first_name = COALESCE($2, first_name),
+             last_name = COALESCE($3, last_name),
+             phone = COALESCE($4, phone),
+             password_hash = COALESCE($5, password_hash),
              updated_at = NOW()
-         WHERE id = $3
-         RETURNING id, email, display_name`,
-        [parsed.data.displayName ?? null, passwordHash, req.authUser!.id],
+         WHERE id = $6
+         RETURNING id, email, display_name, first_name, last_name, phone`,
+        [
+          computedDisplayName,
+          parsed.data.firstName ?? null,
+          parsed.data.lastName ?? null,
+          parsed.data.phone ?? null,
+          passwordHash,
+          req.authUser!.id,
+        ],
       );
       const a = updated.rows[0];
-      return res.json({ admin: { id: a.id, email: a.email, displayName: a.display_name } });
+      return res.json({
+        admin: {
+          id: a.id,
+          email: a.email,
+          displayName: a.display_name,
+          firstName: a.first_name,
+          lastName: a.last_name,
+          phone: a.phone,
+        },
+      });
     } catch (err) {
       return next(err);
     }
   });
 
   async function computeAdminOverview() {
-    const [userCountsRes, salarySumRes] = await Promise.all([
+    const [userCountsRes, salarySumRes, recentUsersRes, recentCyclesRes] = await Promise.all([
       db.query<{
         total_users: string;
         verified_users: string;
@@ -3115,6 +3784,18 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       db.query<{ total_salary_paid_kobo: string; total_cycles: string }>(
         `SELECT COALESCE(SUM(gross_amount_kobo), 0) AS total_salary_paid_kobo, COUNT(*) AS total_cycles FROM salary_cycles`,
       ),
+      db.query(
+        `SELECT u.id, u.email, u.first_name, u.last_name, COALESCE(k.status, 'unverified') AS kyc_status, u.created_at
+         FROM users u LEFT JOIN kyc_records k ON k.user_id = u.id
+         ORDER BY u.created_at DESC LIMIT 6`,
+      ),
+      db.query(
+        `SELECT sc.id, sc.user_id, sc.provider_reference, sc.gross_amount_kobo, sc.status, sc.received_at,
+                u.first_name, u.last_name, u.email
+         FROM salary_cycles sc
+         JOIN users u ON u.id = sc.user_id
+         ORDER BY sc.received_at DESC LIMIT 6`,
+      ),
     ]);
     const uc = userCountsRes.rows[0];
     const ss = salarySumRes.rows[0];
@@ -3125,6 +3806,24 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       pendingReviewUsers: Number(uc?.pending_review_users ?? 0),
       totalSalaryPaidKobo: Number(ss?.total_salary_paid_kobo ?? 0),
       totalCycles: Number(ss?.total_cycles ?? 0),
+      recentUsers: recentUsersRes.rows.map((u) => ({
+        id: u.id,
+        email: u.email,
+        firstName: u.first_name,
+        lastName: u.last_name,
+        kycStatus: u.kyc_status,
+        createdAt: u.created_at,
+      })),
+      recentSalaryPayments: recentCyclesRes.rows.map((c) => ({
+        id: c.id,
+        userId: c.user_id,
+        userName: `${c.first_name || ''} ${c.last_name || ''}`.trim() || String(c.email),
+        userEmail: c.email,
+        providerReference: c.provider_reference,
+        grossAmountKobo: Number(c.gross_amount_kobo),
+        status: c.status,
+        receivedAt: c.received_at,
+      })),
     };
   }
 
@@ -3132,6 +3831,129 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     try {
       const overview = await computeAdminOverview();
       res.json({ overview });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/v1/admin/transactions', requireAdmin, async (req, res, next) => {
+    try {
+      const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+      const txType = typeof req.query.txType === 'string' ? req.query.txType.trim() : '';
+      const userId = typeof req.query.userId === 'string' && isValidUuid(req.query.userId) ? req.query.userId : '';
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+      const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit || 25) || 25));
+      const offset = Math.max(0, Number(req.query.offset || 0) || 0);
+
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+
+      if (status) {
+        params.push(status);
+        clauses.push(`pt.status = $${params.length}`);
+      }
+      if (txType) {
+        params.push(txType);
+        clauses.push(`pt.tx_type = $${params.length}`);
+      }
+      if (userId) {
+        params.push(userId);
+        clauses.push(`pt.user_id = $${params.length}`);
+      }
+      if (q) {
+        params.push(`%${q}%`);
+        clauses.push(
+          `(pt.destination_label ILIKE $${params.length} OR COALESCE(pt.provider_reference, '') ILIKE $${params.length} OR u.email ILIKE $${params.length} OR u.first_name ILIKE $${params.length})`,
+        );
+      }
+      if (from) {
+        params.push(from);
+        clauses.push(`pt.created_at >= $${params.length}::timestamptz`);
+      }
+      if (to) {
+        params.push(to);
+        clauses.push(`pt.created_at <= $${params.length}::timestamptz`);
+      }
+
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const [countRes, rows] = await Promise.all([
+        db.query<{ cnt: string }>(
+          `SELECT COUNT(*) AS cnt FROM payment_transactions pt JOIN users u ON u.id = pt.user_id ${whereSql}`,
+          params,
+        ),
+        db.query(
+          `SELECT pt.id, pt.user_id, pt.salary_cycle_id, pt.tx_type, pt.destination_label,
+                  pt.amount_kobo, pt.currency, pt.status, pt.provider, pt.provider_reference,
+                  pt.failure_reason, pt.retry_count, pt.created_at, pt.updated_at,
+                  u.email AS user_email, u.first_name AS user_first_name, u.last_name AS user_last_name
+           FROM payment_transactions pt
+           JOIN users u ON u.id = pt.user_id
+           ${whereSql}
+           ORDER BY pt.created_at DESC
+           LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          [...params, limit, offset],
+        ),
+      ]);
+
+      res.json({
+        total: Number(countRes.rows[0]?.cnt ?? 0),
+        limit,
+        offset,
+        transactions: rows.rows.map((r) => ({
+          ...mapTxRow(r),
+          userId: r.user_id,
+          userEmail: r.user_email,
+          userName: `${r.user_first_name || ''} ${r.user_last_name || ''}`.trim() || String(r.user_email),
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/v1/admin/test-runs', requireAdmin, async (_req, res, next) => {
+    try {
+      const rows = await db.query<{
+        id: string;
+        user_id: string;
+        actor_email: string;
+        resource_id: string;
+        metadata: { reference?: string; amountKobo?: number } | null;
+        created_at: string;
+        user_email: string;
+        first_name: string;
+        last_name: string;
+        cycle_status: string | null;
+        allocated_amount_kobo: string | null;
+        remaining_amount_kobo: string | null;
+      }>(
+        `SELECT al.id, al.user_id, al.actor_email, al.resource_id, al.metadata, al.created_at,
+                u.email AS user_email, u.first_name, u.last_name,
+                sc.status AS cycle_status, sc.allocated_amount_kobo, sc.remaining_amount_kobo
+         FROM audit_logs al
+         JOIN users u ON u.id = al.user_id
+         LEFT JOIN salary_cycles sc ON sc.id::text = al.resource_id
+         WHERE al.action = 'admin_test_salary_payin'
+         ORDER BY al.created_at DESC LIMIT 40`,
+      );
+      res.json({
+        testRuns: rows.rows.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          targetUserName: `${r.first_name || ''} ${r.last_name || ''}`.trim() || r.user_email,
+          targetUserEmail: r.user_email,
+          adminEmail: r.actor_email,
+          salaryCycleId: r.resource_id,
+          reference: r.metadata?.reference ?? '',
+          amountKobo: Number(r.metadata?.amountKobo ?? 0),
+          cycleStatus: r.cycle_status ?? 'unknown',
+          allocatedAmountKobo: Number(r.allocated_amount_kobo ?? 0),
+          remainingAmountKobo: Number(r.remaining_amount_kobo ?? 0),
+          createdAt: r.created_at,
+        })),
+      });
     } catch (err) {
       next(err);
     }
@@ -3664,7 +4486,8 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         (req.headers['dojah-signature'] as string | undefined);
       const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
 
-      if (!kycProvider.verifyWebhookSignature(rawBody, sig)) {
+      const ngProvider = verificationRouter.resolve('NG');
+      if (!ngProvider.verifyWebhookSignature(rawBody, sig)) {
         return res.status(401).json({ error: 'Invalid KYC webhook signature' });
       }
 
@@ -3697,15 +4520,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
 
       if (payload.reference_id) {
-        const lower = payload.verification_status?.toLowerCase() ?? '';
-        const status =
-          lower === 'completed' || lower === 'verified'
-            ? 'verified'
-            : lower === 'failed' || lower === 'rejected'
-              ? 'rejected'
-              : lower === 'requires_review' || lower === 'review'
-                ? 'requires_review'
-                : 'pending';
+        const status = ngProvider.parseWebhookStatus(payload.verification_status ?? '');
         const updated = await db.query<{ user_id: string }>(
           `UPDATE kyc_records
            SET status = $1,
@@ -3785,7 +4600,10 @@ export function createPaySplitApp(deps: AppDependencies): Express {
   return app;
 }
 
-function computeNextPayDate(payDay: number): string {
+function computeSalaryScheduleMeta(payDay: number, hasCurrentMonthCycle: boolean): {
+  nextExpectedDate: string;
+  isExpectedDateAwaited: boolean;
+} {
   const now = new Date();
   const year = now.getUTCFullYear();
   const month = now.getUTCMonth();
@@ -3793,14 +4611,25 @@ function computeNextPayDate(payDay: number): string {
     const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
     return Math.min(d, lastDay);
   };
-  let target = new Date(Date.UTC(year, month, clampedDay(year, month, payDay)));
-  if (target <= now) {
+  const thisMonthExpected = new Date(Date.UTC(year, month, clampedDay(year, month, payDay)));
+  const todayUtc = new Date(Date.UTC(year, month, now.getUTCDate()));
+  const isExpectedDateAwaited = todayUtc >= thisMonthExpected && !hasCurrentMonthCycle;
+
+  let target = thisMonthExpected;
+  if (target < todayUtc || (target.getTime() === todayUtc.getTime() && hasCurrentMonthCycle)) {
     const nextMonth = month + 1;
     const nextYear = year + Math.floor(nextMonth / 12);
     const normMonth = nextMonth % 12;
     target = new Date(Date.UTC(nextYear, normMonth, clampedDay(nextYear, normMonth, payDay)));
   }
-  return target.toISOString().slice(0, 10);
+  return {
+    nextExpectedDate: target.toISOString().slice(0, 10),
+    isExpectedDateAwaited,
+  };
+}
+
+function computeNextPayDate(payDay: number): string {
+  return computeSalaryScheduleMeta(payDay, false).nextExpectedDate;
 }
 
 function mapCycleRow(c: Record<string, unknown>) {

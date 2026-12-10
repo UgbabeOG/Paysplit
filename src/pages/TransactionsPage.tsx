@@ -1,12 +1,19 @@
-import React, { useState } from 'react';
-import { alertErrorCls, cardCls, fieldBaseCls, labelXsCls } from '../components/ui.ts';
-import { Link, useParams } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, Printer, FileText, ChevronLeft, ChevronRight } from 'lucide-react';
-import { AppShell, LoadingRows, StatusText } from '../components/AppShell.tsx';
+import { ChevronLeft, ChevronRight, Download, FileText, Printer, Receipt } from 'lucide-react';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { apiFetch, downloadWithAuth } from '../lib/api.ts';
 import { formatDateTime, formatNgn, humanizeStatus } from '../lib/format.ts';
+import { AppShell, LoadingRows, SearchField, StatusText } from '../components/AppShell.tsx';
+import {
+  alertErrorCls,
+  btnPrimarySmCls,
+  btnSecondarySmCls,
+  cardCls,
+  fieldBaseCls,
+  labelXsCls,
+} from '../components/ui.ts';
 
 interface TxDto {
   id: string;
@@ -27,17 +34,29 @@ const PAGE_LIMIT = 20;
 
 export function TransactionsPage() {
   const { getAccessToken } = usePaySplitAuth();
-  const [searchText, setSearchText] = useState('');
+  const [searchParams] = useSearchParams();
+
+  const [scope, setScope] = useState<'all' | 'wallet' | 'beneficiary'>('all');
+  const [searchText, setSearchText] = useState(searchParams.get('q') ?? '');
   const [statusFilter, setStatusFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [offset, setOffset] = useState(0);
 
+  useEffect(() => {
+    const q = searchParams.get('q');
+    if (q !== null) {
+      setSearchText(q);
+      setOffset(0);
+    }
+  }, [searchParams]);
+
   const query = useQuery({
-    queryKey: ['transactions', searchText, statusFilter, typeFilter, fromDate, offset],
+    queryKey: ['transactions', scope, searchText, statusFilter, typeFilter, fromDate, offset],
     queryFn: async () => {
       const token = await getAccessToken();
       const params = new URLSearchParams();
+      if (scope !== 'all') params.set('scope', scope);
       if (searchText.trim()) params.set('q', searchText.trim());
       if (statusFilter) params.set('status', statusFilter);
       if (typeFilter) params.set('txType', typeFilter);
@@ -57,82 +76,104 @@ export function TransactionsPage() {
 
   return (
     <AppShell
-      title="Transaction History"
-      breadcrumb="Ledger / Transfers & Credits"
+      title="Transactions"
+      breadcrumb="Ledger-verified salary deposits, split payouts, and wallet transfers"
       action={
-        <Link
-          to="/statements"
-          className="px-3 py-2 text-xs font-semibold text-ink-2 bg-surface border border-line hover:bg-hover rounded-lg whitespace-nowrap"
-        >
-          Statements
+        <Link to="/statements" className={btnSecondarySmCls}>
+          <FileText className="w-3.5 h-3.5" />
+          Statements / Export
         </Link>
       }
     >
-      <div className="bg-surface border border-line rounded-xl p-6 space-y-5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <input
-            type="text"
-            value={searchText}
-            onChange={(e) => {
-              setSearchText(e.target.value);
-              setOffset(0);
-            }}
-            placeholder="Search destination or reference..."
-            className={`${fieldBaseCls}`}
-            aria-label="Search transactions"
-          />
+      <div className={cardCls + ' space-y-5'}>
+        {/* Top Scope Tabs + Filters matching 23.03.01.png */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="inline-flex rounded-xl border border-line bg-subtle p-1 self-start">
+            {(
+              [
+                ['all', 'All'],
+                ['wallet', 'Wallet'],
+                ['beneficiary', 'Beneficiary'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  setScope(k);
+                  setOffset(0);
+                }}
+                className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  scope === k ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setOffset(0);
-            }}
-            className={`${fieldBaseCls}`}
-            aria-label="Filter by status"
-          >
-            <option value="">All Statuses</option>
-            <option value="successful">Successful</option>
-            <option value="pending">Pending</option>
-            <option value="processing">Processing</option>
-            <option value="failed">Failed</option>
-            <option value="reversed">Reversed</option>
-          </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 flex-1 lg:max-w-3xl">
+            <SearchField
+              value={searchText}
+              onChange={(val) => {
+                setSearchText(val);
+                setOffset(0);
+              }}
+              placeholder="Search destination or ref..."
+            />
 
-          <select
-            value={typeFilter}
-            onChange={(e) => {
-              setTypeFilter(e.target.value);
-              setOffset(0);
-            }}
-            className={`${fieldBaseCls}`}
-            aria-label="Filter by type"
-          >
-            <option value="">All Transaction Types</option>
-            <option value="salary_credit">Salary Credit</option>
-            <option value="beneficiary_transfer">Beneficiary Transfer</option>
-            <option value="savings_transfer">Savings Transfer</option>
-            <option value="wallet_withdrawal">Wallet Withdrawal</option>
-            <option value="fee">Fee</option>
-            <option value="refund">Refund</option>
-          </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setOffset(0);
+              }}
+              className={fieldBaseCls}
+              aria-label="Filter by status"
+            >
+              <option value="">All Statuses</option>
+              <option value="successful">Successful</option>
+              <option value="pending">Pending</option>
+              <option value="processing">Processing</option>
+              <option value="failed">Failed</option>
+              <option value="reversed">Reversed</option>
+            </select>
 
-          <input
-            type="date"
-            value={fromDate}
-            onChange={(e) => {
-              setFromDate(e.target.value);
-              setOffset(0);
-            }}
-            className={`${fieldBaseCls}`}
-            aria-label="Filter from date"
-          />
+            <select
+              value={typeFilter}
+              onChange={(e) => {
+                setTypeFilter(e.target.value);
+                setOffset(0);
+              }}
+              className={fieldBaseCls}
+              aria-label="Filter by type"
+            >
+              <option value="">All Types</option>
+              <option value="salary_credit">Salary Credit</option>
+              <option value="beneficiary_transfer">Beneficiary Transfer</option>
+              <option value="savings_transfer">Wallet Transfer</option>
+              <option value="wallet_withdrawal">Wallet Withdrawal</option>
+              <option value="fee">Fee</option>
+              <option value="refund">Refund</option>
+            </select>
+
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setOffset(0);
+              }}
+              className={fieldBaseCls}
+              aria-label="Filter from date"
+            />
+          </div>
         </div>
 
         {query.isLoading && <LoadingRows count={5} />}
 
         {query.data && query.data.transactions.length === 0 && (
-          <div className="py-12 text-center text-sm text-ink-3">
+          <div className="py-12 text-center text-sm text-ink-3 border border-dashed border-line rounded-xl">
             No transactions match your current filters.
           </div>
         )}
@@ -143,17 +184,18 @@ export function TransactionsPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-line text-left text-xs text-ink-3">
-                    <th scope="col" className="pb-2.5 font-medium">Reference</th>
-                    <th scope="col" className="pb-2.5 font-medium">Date</th>
-                    <th scope="col" className="pb-2.5 font-medium">Destination</th>
-                    <th scope="col" className="pb-2.5 font-medium">Type</th>
-                    <th scope="col" className="pb-2.5 font-medium">Status</th>
-                    <th scope="col" className="pb-2.5 font-medium text-right">Amount</th>
+                    <th scope="col" className="pb-2.5 pr-3 font-medium">Reference</th>
+                    <th scope="col" className="pb-2.5 pr-3 font-medium">Date</th>
+                    <th scope="col" className="pb-2.5 pr-3 font-medium">Destination</th>
+                    <th scope="col" className="pb-2.5 pr-3 font-medium">Type</th>
+                    <th scope="col" className="pb-2.5 pr-3 font-medium">Status</th>
+                    <th scope="col" className="pb-2.5 pr-3 font-medium text-right">Amount</th>
+                    <th scope="col" className="pb-2.5 font-medium text-right">Receipt</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
                   {query.data.transactions.map((tx) => (
-                    <tr key={tx.id} className="hover:bg-hover">
+                    <tr key={tx.id} className="hover:bg-hover/40">
                       <td className="py-3 pr-3 font-mono text-xs">
                         <Link to={`/transactions/${tx.id}`} className="text-brand-text hover:underline">
                           {tx.providerReference || tx.id.slice(0, 12)}
@@ -167,8 +209,18 @@ export function TransactionsPage() {
                       <td className="py-3 pr-3">
                         <StatusText status={tx.status} />
                       </td>
-                      <td className="py-3 text-right font-mono tabular-nums font-semibold text-ink">
+                      <td className="py-3 pr-3 text-right font-mono tabular-nums font-semibold text-ink">
                         {formatNgn(tx.amountKobo)}
+                      </td>
+                      <td className="py-3 text-right">
+                        <Link
+                          to={`/transactions/${tx.id}/receipt`}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-brand-text hover:underline"
+                          aria-label={`Receipt for ${tx.destinationLabel}`}
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                          Receipt
+                        </Link>
                       </td>
                     </tr>
                   ))}
@@ -185,7 +237,7 @@ export function TransactionsPage() {
                   type="button"
                   disabled={!hasPrev}
                   onClick={() => setOffset(Math.max(0, offset - PAGE_LIMIT))}
-                  className="px-3 py-1.5 border border-line rounded-lg disabled:opacity-40 inline-flex items-center gap-1"
+                  className="px-3 py-1.5 border border-line rounded-lg disabled:opacity-40 inline-flex items-center gap-1 hover:bg-hover"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   Previous
@@ -194,7 +246,7 @@ export function TransactionsPage() {
                   type="button"
                   disabled={!hasNext}
                   onClick={() => setOffset(offset + PAGE_LIMIT)}
-                  className="px-3 py-1.5 border border-line rounded-lg disabled:opacity-40 inline-flex items-center gap-1"
+                  className="px-3 py-1.5 border border-line rounded-lg disabled:opacity-40 inline-flex items-center gap-1 hover:bg-hover"
                 >
                   Next
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -250,10 +302,8 @@ export function TransactionDetailPage() {
       breadcrumb="Transactions / Ledger Audit"
       action={
         tx ? (
-          <Link
-            to={`/transactions/${tx.id}/receipt`}
-            className="px-3.5 py-2 text-xs font-semibold text-white bg-navy rounded-lg whitespace-nowrap"
-          >
+          <Link to={`/transactions/${tx.id}/receipt`} className={btnPrimarySmCls}>
+            <Receipt className="w-3.5 h-3.5" />
             View Receipt
           </Link>
         ) : null
@@ -319,26 +369,26 @@ export function TransactionDetailPage() {
               </p>
             ) : (
               <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-line text-left text-xs text-ink-3">
-                    <th scope="col" className="pb-2 font-medium">Ledger Account</th>
-                    <th scope="col" className="pb-2 font-medium">Direction</th>
-                    <th scope="col" className="pb-2 font-medium text-right">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {tx.ledgerEntries.map((le, i) => (
-                    <tr key={i}>
-                      <td className="py-2.5 font-mono text-xs text-ink">{le.accountType}</td>
-                      <td className="py-2.5 capitalize text-ink-2">{le.direction}</td>
-                      <td className="py-2.5 text-right font-mono tabular-nums font-medium">
-                        {formatNgn(le.amountKobo)}
-                      </td>
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-line text-left text-xs text-ink-3">
+                      <th scope="col" className="pb-2 font-medium">Ledger Account</th>
+                      <th scope="col" className="pb-2 font-medium">Direction</th>
+                      <th scope="col" className="pb-2 font-medium text-right">Amount</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {tx.ledgerEntries.map((le, i) => (
+                      <tr key={i}>
+                        <td className="py-2.5 font-mono text-xs text-ink">{le.accountType}</td>
+                        <td className="py-2.5 capitalize text-ink-2">{le.direction}</td>
+                        <td className="py-2.5 text-right font-mono tabular-nums font-medium">
+                          {formatNgn(le.amountKobo)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
@@ -404,7 +454,7 @@ export function ReceiptPage() {
             type="button"
             disabled={downloading}
             onClick={() => void handleDownloadPdf()}
-            className="px-3.5 py-2 text-xs font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover rounded-lg inline-flex items-center gap-1.5"
+            className={btnPrimarySmCls}
           >
             <FileText className="w-3.5 h-3.5" />
             {downloading ? 'Generating PDF...' : 'Download PDF'}
@@ -412,7 +462,7 @@ export function ReceiptPage() {
           <button
             type="button"
             onClick={() => window.print()}
-            className="px-3.5 py-2 text-xs font-semibold text-ink-2 bg-surface border border-line hover:bg-hover rounded-lg inline-flex items-center gap-1.5"
+            className={btnSecondarySmCls}
           >
             <Printer className="w-3.5 h-3.5" />
             Print
@@ -426,7 +476,7 @@ export function ReceiptPage() {
           <div className="flex items-start justify-between border-b border-line pb-5">
             <div>
               <div className="text-xl font-bold text-ink">PaySplit</div>
-              <div className="text-xs text-ink-3 mt-1">Sandbox Financial Receipt</div>
+              <div className="text-xs text-ink-3 mt-1">Financial Transaction Receipt</div>
             </div>
             <div className="text-right">
               <div className="font-mono text-xs font-semibold text-ink">{r.receiptNumber}</div>
@@ -534,7 +584,7 @@ export function StatementsPage() {
             type="button"
             disabled={downloadingPdf}
             onClick={() => void handleDownloadPdf()}
-            className="px-3.5 py-2 text-xs font-semibold text-ink-2 bg-surface border border-line hover:bg-hover rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+            className={btnSecondarySmCls}
           >
             <FileText className="w-3.5 h-3.5" />
             {downloadingPdf ? 'Generating PDF...' : 'Download PDF'}
@@ -543,7 +593,7 @@ export function StatementsPage() {
             type="button"
             disabled={downloadingCsv}
             onClick={() => void handleDownloadCsv()}
-            className="px-4 py-2 text-xs font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+            className={btnPrimarySmCls}
           >
             <Download className="w-3.5 h-3.5" />
             {downloadingCsv ? 'Exporting...' : 'Download CSV'}

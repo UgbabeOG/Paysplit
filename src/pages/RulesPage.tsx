@@ -1,21 +1,34 @@
-import React, { useEffect, useState } from 'react';
-import { alertErrorCls, alertWarningCls, cardCls, fieldCls, fieldSmCls, labelCls } from '../components/ui.ts';
-import { useSearchParams } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
-import { Trash2, Plus, AlertTriangle, Pencil } from 'lucide-react';
-import { AppShell, LoadingRows } from '../components/AppShell.tsx';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Calculator, PauseCircle, PlayCircle, Plus, Trash2 } from 'lucide-react';
+import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import {
   formatBpsAsPercent,
+  formatDateOnly,
+  formatDateTime,
   formatNgn,
   koboToNairaInput,
   nairaStringToKobo,
   percentStringToBps,
 } from '../lib/format.ts';
+import { AppShell, LoadingRows, ModalFrame, SearchField, StatusText } from '../components/AppShell.tsx';
+import {
+  alertErrorCls,
+  alertSuccessCls,
+  alertWarningCls,
+  btnNavySmCls,
+  btnPrimarySmCls,
+  btnSecondarySmCls,
+  cardCls,
+  cardClsSm,
+  fieldCls,
+  labelXsCls,
+} from '../components/ui.ts';
 
-interface AllocationRule {
+interface RuleItem {
   id: string;
   name: string;
   destinationType: 'beneficiary' | 'savings';
@@ -27,68 +40,92 @@ interface AllocationRule {
   percentageBps: number | null;
   priority: number;
   isActive: boolean;
+  status: 'active' | 'paused' | 'draft';
+  createdAt: string;
 }
 
 interface PreviewItem {
   ruleId: string;
   ruleName: string;
+  destinationType: 'beneficiary' | 'savings';
   destinationLabel: string;
-  ruleType: string;
-  percentageBps: number | null;
   amountKobo: number;
   priority: number;
-  status: 'funded' | 'skipped_insufficient_funds';
+  status: string;
   skipReason?: string;
 }
 
-interface PreviewResult {
+interface PreviewResponse {
   grossSalaryKobo: number;
   totalAllocatedKobo: number;
   remainingBalanceKobo: number;
   totalPercentageBps: number;
-  activeRuleCount: number;
-  skippedInactiveCount: number;
-  skippedInsufficientFundsCount: number;
   isValid: boolean;
   validationErrors: string[];
   items: PreviewItem[];
   skippedItems: PreviewItem[];
 }
 
-// Categorical split-preview palette sampled from the design mockups (brand blue, indigo, teal, amber, violet, coral).
-const CHART_COLORS = ['#55A4EE', '#1D3B8E', '#2BB3B1', '#E9A23B', '#7C4DDB', '#E95C3A'];
+interface RuleDetailResponse {
+  rule: RuleItem;
+  totalAllocatedKobo: number;
+  executions: Array<{
+    id: string;
+    salaryCycleId: string;
+    cycleReference: string;
+    cycleGrossAmountKobo: number;
+    amountKobo: number;
+    status: string;
+    skipReason: string;
+    paymentTransactionId: string | null;
+    transferStatus: string | null;
+    executedAt: string;
+  }>;
+}
+
+const SLICE_COLORS = ['#2273cc', '#2e9e5b', '#e8a33d', '#8b5cf6', '#f43f5e', '#14b8a6'];
 
 export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) {
   const { getAccessToken } = usePaySplitAuth();
   const queryClient = useQueryClient();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [statusTab, setStatusTab] = useState<'all' | 'active' | 'paused' | 'draft'>('all');
+  const [search, setSearch] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalStep, setModalStep] = useState<'configure' | 'review'>('configure');
+  const [editingRule, setEditingRule] = useState<RuleItem | null>(null);
 
   const [name, setName] = useState('');
-  const [destinationType, setDestinationType] = useState<'beneficiary' | 'savings'>('beneficiary');
-  const [beneficiaryId, setBeneficiaryId] = useState('');
+  const [destinationType, setDestinationType] = useState<'savings' | 'beneficiary'>('savings');
   const [savingsWalletId, setSavingsWalletId] = useState('');
+  const [beneficiaryId, setBeneficiaryId] = useState('');
   const [ruleType, setRuleType] = useState<'fixed' | 'percentage'>('fixed');
-  const [valueInput, setValueInput] = useState('');
+  const [fixedNaira, setFixedNaira] = useState('100000');
+  const [percentStr, setPercentStr] = useState('10');
   const [priority, setPriority] = useState('1');
-  const [previewSalaryInput, setPreviewSalaryInput] = useState('600000');
-  const [preview, setPreview] = useState<PreviewResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [duplicateRuleId, setDuplicateRuleId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Inline Edit Rule state
-  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editRuleType, setEditRuleType] = useState<'fixed' | 'percentage'>('fixed');
-  const [editValueInput, setEditValueInput] = useState('');
-  const [editPriority, setEditPriority] = useState('1');
-  const [editIsActive, setEditIsActive] = useState(true);
-  const [savingEdit, setSavingEdit] = useState(false);
+  const [simSalaryNaira, setSimSalaryNaira] = useState('600000');
+  const [simResult, setSimResult] = useState<PreviewResponse | null>(null);
 
   const rulesQuery = useQuery({
     queryKey: ['rules'],
     queryFn: async () => {
       const token = await getAccessToken();
-      return apiFetch<{ rules: AllocationRule[] }>('/api/v1/rules', { token });
+      return apiFetch<{ rules: RuleItem[] }>('/api/v1/rules', { token });
+    },
+  });
+
+  const walletsQuery = useQuery({
+    queryKey: ['wallets'],
+    queryFn: async () => {
+      const token = await getAccessToken();
+      return apiFetch<{ wallets: Array<{ id: string; name: string; category: string }> }>('/api/v1/wallets', {
+        token,
+      });
     },
   });
 
@@ -103,714 +140,860 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
     },
   });
 
-  const walletsQuery = useQuery({
-    queryKey: ['wallets'],
+  const salaryProfileQuery = useQuery({
+    queryKey: ['salary-profile'],
     queryFn: async () => {
       const token = await getAccessToken();
-      return apiFetch<{ wallets: Array<{ id: string; name: string; balanceKobo: number }> }>(
-        '/api/v1/wallets',
-        { token },
-      );
+      return apiFetch<{
+        expectedSalaryKobo: number;
+        payDayOfMonth: number;
+        nextExpectedDate: string;
+        isExpectedDateAwaited: boolean;
+      }>('/api/v1/salary-profile', { token });
     },
   });
 
-  const existingRules = rulesQuery.data?.rules ?? [];
-  const usedBeneficiaryIds = new Set(
-    existingRules.map((r) => r.beneficiaryId).filter((v): v is string => Boolean(v)),
-  );
-  const usedWalletIds = new Set(
-    existingRules.map((r) => r.savingsWalletId).filter((v): v is string => Boolean(v)),
-  );
+  const rules = rulesQuery.data?.rules ?? [];
+  const wallets = walletsQuery.data?.wallets ?? [];
+  const beneficiaries = benQuery.data?.beneficiaries ?? [];
 
-  const beginEditRule = (rule: AllocationRule) => {
-    setEditingRuleId(rule.id);
-    setEditName(rule.name);
-    setEditRuleType(rule.ruleType);
-    setEditValueInput(
-      rule.ruleType === 'fixed'
-        ? koboToNairaInput(rule.fixedAmountKobo ?? 0)
-        : String(((rule.percentageBps ?? 0) / 100).toString()),
-    );
-    setEditPriority(String(rule.priority));
-    setEditIsActive(rule.isActive);
-    setError(null);
+  useEffect(() => {
+    const exp = salaryProfileQuery.data?.expectedSalaryKobo;
+    if (exp && exp > 0) {
+      setSimSalaryNaira(koboToNairaInput(exp));
+    }
+  }, [salaryProfileQuery.data?.expectedSalaryKobo]);
+
+  // Pre-open modal when arriving via ?walletId=... or ?beneficiaryId=... or ?edit=...
+  useEffect(() => {
+    const qWallet = searchParams.get('walletId');
+    const qBen = searchParams.get('beneficiaryId');
+    const qEdit = searchParams.get('edit');
+    if (qEdit && rules.length > 0) {
+      const target = rules.find((r) => r.id === qEdit);
+      if (target) openEdit(target);
+      searchParams.delete('edit');
+      setSearchParams(searchParams, { replace: true });
+    } else if (qWallet) {
+      setEditingRule(null);
+      setDestinationType('savings');
+      setSavingsWalletId(qWallet);
+      setModalStep('configure');
+      setFormError(null);
+      setDuplicateRuleId(null);
+      setModalOpen(true);
+      searchParams.delete('walletId');
+      setSearchParams(searchParams, { replace: true });
+    } else if (qBen) {
+      setEditingRule(null);
+      setDestinationType('beneficiary');
+      setBeneficiaryId(qBen);
+      setModalStep('configure');
+      setFormError(null);
+      setDuplicateRuleId(null);
+      setModalOpen(true);
+      searchParams.delete('beneficiaryId');
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams, rules]);
+
+  const openCreate = () => {
+    setEditingRule(null);
+    setName('');
+    setDestinationType('savings');
+    setSavingsWalletId(wallets[0]?.id ?? '');
+    setBeneficiaryId(beneficiaries[0]?.id ?? '');
+    setRuleType('fixed');
+    setFixedNaira('100000');
+    setPercentStr('10');
+    setPriority(String(Math.min(10, rules.length + 1)));
+    setFormError(null);
+    setDuplicateRuleId(null);
+    setModalStep('configure');
+    setModalOpen(true);
   };
 
-  // Pre-select destination or open edit mode from query parameters
-  useEffect(() => {
-    const paramBen = searchParams.get('beneficiaryId');
-    const paramWallet = searchParams.get('walletId');
-    const paramEditRule = searchParams.get('editRuleId');
+  function openEdit(r: RuleItem) {
+    setEditingRule(r);
+    setName(r.name);
+    setDestinationType(r.destinationType);
+    setSavingsWalletId(r.savingsWalletId ?? wallets[0]?.id ?? '');
+    setBeneficiaryId(r.beneficiaryId ?? beneficiaries[0]?.id ?? '');
+    setRuleType(r.ruleType);
+    setFixedNaira(r.fixedAmountKobo ? koboToNairaInput(r.fixedAmountKobo) : '50000');
+    setPercentStr(r.percentageBps ? String(r.percentageBps / 100) : '10');
+    setPriority(String(r.priority));
+    setFormError(null);
+    setDuplicateRuleId(null);
+    setModalStep('configure');
+    setModalOpen(true);
+  }
 
-    if (paramEditRule && existingRules.length > 0) {
-      const found = existingRules.find((r) => r.id === paramEditRule);
-      if (found) beginEditRule(found);
-      return;
-    }
-
-    if (paramBen) {
-      setDestinationType('beneficiary');
-      setBeneficiaryId(paramBen);
-      const existingForBen = existingRules.find((r) => r.beneficiaryId === paramBen);
-      if (existingForBen) {
-        beginEditRule(existingForBen);
+  const saveRuleMutation = useMutation({
+    mutationFn: async (status: 'active' | 'draft') => {
+      const token = await getAccessToken();
+      const fixedAmountKobo = ruleType === 'fixed' ? nairaStringToKobo(fixedNaira) : null;
+      const percentageBps = ruleType === 'percentage' ? percentStringToBps(percentStr) : null;
+      const pri = Number(priority);
+      if (!Number.isInteger(pri) || pri < 1 || pri > 10) {
+        throw new Error('Priority must be between 1 and 10.');
       }
-      return;
-    }
-
-    if (paramWallet) {
-      setDestinationType('savings');
-      setSavingsWalletId(paramWallet);
-      const existingForWallet = existingRules.find((r) => r.savingsWalletId === paramWallet);
-      if (existingForWallet) {
-        beginEditRule(existingForWallet);
+      if (ruleType === 'fixed' && (!fixedAmountKobo || fixedAmountKobo <= 0)) {
+        throw new Error('Enter a valid fixed amount in NGN.');
       }
-    }
-  }, [searchParams, rulesQuery.data]);
+      if (ruleType === 'percentage' && (!percentageBps || percentageBps <= 0)) {
+        throw new Error('Enter a valid percentage between 0.01% and 100%.');
+      }
+      const payload = {
+        name: name.trim(),
+        destinationType,
+        savingsWalletId: destinationType === 'savings' ? savingsWalletId || null : null,
+        beneficiaryId: destinationType === 'beneficiary' ? beneficiaryId || null : null,
+        ruleType,
+        fixedAmountKobo,
+        percentageBps,
+        priority: pri,
+        status,
+      };
+      if (editingRule) {
+        return apiFetch(`/api/v1/rules/${editingRule.id}`, { method: 'PUT', token, body: payload });
+      }
+      return apiFetch('/api/v1/rules', { method: 'POST', token, body: payload });
+    },
+    onSuccess: (_res, status) => {
+      setModalOpen(false);
+      setFeedback(`Split rule ${editingRule ? 'updated' : status === 'draft' ? 'saved as draft' : 'activated'}.`);
+      void queryClient.invalidateQueries({ queryKey: ['rules'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.code === 'RULE_EXISTS_FOR_DESTINATION') {
+        setDuplicateRuleId(typeof err.payload?.existingRuleId === 'string' ? err.payload.existingRuleId : null);
+      }
+      setFormError(err instanceof Error ? err.message : 'Unable to save rule.');
+    },
+  });
 
-  useEffect(() => {
-    if (!beneficiaryId && benQuery.data?.beneficiaries.length) {
-      const firstUnused = benQuery.data.beneficiaries.find((b) => !usedBeneficiaryIds.has(b.id));
-      setBeneficiaryId((firstUnused ?? benQuery.data.beneficiaries[0]).id);
-    }
-  }, [benQuery.data, beneficiaryId]);
+  const statusToggleMutation = useMutation({
+    mutationFn: async (r: RuleItem) => {
+      const token = await getAccessToken();
+      const nextStatus = r.status === 'active' ? 'paused' : 'active';
+      return apiFetch(`/api/v1/rules/${r.id}`, {
+        method: 'PUT',
+        token,
+        body: { status: nextStatus },
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['rules'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+  });
 
-  useEffect(() => {
-    if (!savingsWalletId && walletsQuery.data?.wallets.length) {
-      const firstUnused = walletsQuery.data.wallets.find((w) => !usedWalletIds.has(w.id));
-      setSavingsWalletId((firstUnused ?? walletsQuery.data.wallets[0]).id);
-    }
-  }, [walletsQuery.data, savingsWalletId]);
+  const deleteMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const token = await getAccessToken();
+      return apiFetch(`/api/v1/rules/${id}`, { method: 'DELETE', token });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['rules'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+  });
 
   const runPreview = async () => {
-    const kobo = nairaStringToKobo(previewSalaryInput);
+    const kobo = nairaStringToKobo(simSalaryNaira);
     if (!kobo || kobo <= 0) return;
     const token = await getAccessToken();
-    const res = await apiFetch<PreviewResult>('/api/v1/allocations/preview', {
+    const res = await apiFetch<PreviewResponse>('/api/v1/allocations/preview', {
       method: 'POST',
       token,
       body: { grossSalaryKobo: kobo },
     });
-    setPreview(res);
+    setSimResult(res);
   };
 
   useEffect(() => {
-    if (rulesQuery.data) {
+    if (rulesQuery.isSuccess) {
       void runPreview();
     }
-  }, [rulesQuery.data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rulesQuery.data, simSalaryNaira]);
 
-  const existingRuleForSelectedDestination =
-    destinationType === 'beneficiary'
-      ? existingRules.find((r) => r.beneficiaryId === beneficiaryId)
-      : existingRules.find((r) => r.savingsWalletId === savingsWalletId);
-
-  const selectedDestinationHasRule = Boolean(existingRuleForSelectedDestination);
-
-  const handleCreateRule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    if (name.trim().length < 2) {
-      setError('Enter a descriptive rule name.');
-      return;
-    }
-    if (destinationType === 'beneficiary' && !beneficiaryId) {
-      setError('Add a beneficiary first before creating a beneficiary allocation rule.');
-      return;
-    }
-    if (destinationType === 'savings' && !savingsWalletId) {
-      setError('Create an internal wallet first before creating a wallet allocation rule.');
-      return;
-    }
-    if (selectedDestinationHasRule && existingRuleForSelectedDestination) {
-      setError('Only one split rule is allowed per destination. Switched to edit the existing rule.');
-      beginEditRule(existingRuleForSelectedDestination);
-      return;
-    }
-
-    const prio = Number(priority);
-    if (!Number.isInteger(prio) || prio < 1 || prio > 10) {
-      setError('Priority must be an integer between 1 and 10.');
-      return;
-    }
-
-    let fixedAmountKobo: number | null = null;
-    let percentageBps: number | null = null;
-
-    if (ruleType === 'fixed') {
-      fixedAmountKobo = nairaStringToKobo(valueInput);
-      if (!fixedAmountKobo || fixedAmountKobo <= 0) {
-        setError('Enter a positive NGN amount.');
-        return;
+  const filteredRules = useMemo(() => {
+    return rules.filter((r) => {
+      const st = r.status || (r.isActive ? 'active' : 'paused');
+      if (statusTab !== 'all' && st !== statusTab) return false;
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        return r.name.toLowerCase().includes(q) || r.destinationLabel.toLowerCase().includes(q);
       }
-    } else {
-      percentageBps = percentStringToBps(valueInput);
-      if (!percentageBps) {
-        setError('Enter a percentage between 0.01% and 100%.');
-        return;
-      }
-    }
+      return true;
+    });
+  }, [rules, statusTab, search]);
 
-    setSubmitting(true);
-    try {
-      const token = await getAccessToken();
-      await apiFetch('/api/v1/rules', {
-        method: 'POST',
-        token,
-        body: {
-          name: name.trim(),
-          destinationType,
-          beneficiaryId: destinationType === 'beneficiary' ? beneficiaryId : null,
-          savingsWalletId: destinationType === 'savings' ? savingsWalletId : null,
-          ruleType,
-          fixedAmountKobo,
-          percentageBps,
-          priority: prio,
-          isActive: true,
-        },
-      });
-      setName('');
-      setValueInput('');
-      await queryClient.invalidateQueries({ queryKey: ['rules'] });
-      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'RULE_EXISTS_FOR_DESTINATION') {
-        const existingId = typeof err.payload?.existingRuleId === 'string' ? err.payload.existingRuleId : null;
-        const found = existingId ? existingRules.find((r) => r.id === existingId) : undefined;
-        if (found) beginEditRule(found);
-      }
-      setError(err instanceof Error ? err.message : 'Unable to save allocation rule');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleSaveEditRule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingRuleId) return;
-    setError(null);
-    if (editName.trim().length < 2) {
-      setError('Rule name must be at least 2 characters.');
-      return;
-    }
-    const prio = Number(editPriority);
-    if (!Number.isInteger(prio) || prio < 1 || prio > 10) {
-      setError('Priority must be between 1 and 10.');
-      return;
-    }
-    let fixedAmountKobo: number | null = null;
-    let percentageBps: number | null = null;
-    if (editRuleType === 'fixed') {
-      fixedAmountKobo = nairaStringToKobo(editValueInput);
-      if (!fixedAmountKobo || fixedAmountKobo <= 0) {
-        setError('Enter a positive NGN amount.');
-        return;
-      }
-    } else {
-      percentageBps = percentStringToBps(editValueInput);
-      if (!percentageBps) {
-        setError('Enter a percentage between 0.01% and 100%.');
-        return;
-      }
-    }
-
-    setSavingEdit(true);
-    try {
-      const token = await getAccessToken();
-      await apiFetch(`/api/v1/rules/${editingRuleId}`, {
-        method: 'PUT',
-        token,
-        body: {
-          name: editName.trim(),
-          ruleType: editRuleType,
-          fixedAmountKobo,
-          percentageBps,
-          priority: prio,
-          isActive: editIsActive,
-        },
-      });
-      setEditingRuleId(null);
-      await queryClient.invalidateQueries({ queryKey: ['rules'] });
-      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update rule');
-    } finally {
-      setSavingEdit(false);
-    }
-  };
-
-  const handleToggleRule = async (rule: AllocationRule) => {
-    setError(null);
-    try {
-      const token = await getAccessToken();
-      await apiFetch(`/api/v1/rules/${rule.id}`, {
-        method: 'PUT',
-        token,
-        body: { isActive: !rule.isActive },
-      });
-      await queryClient.invalidateQueries({ queryKey: ['rules'] });
-      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to toggle rule');
-    }
-  };
-
-  const handleDeleteRule = async (id: string) => {
-    setError(null);
-    try {
-      const token = await getAccessToken();
-      await apiFetch(`/api/v1/rules/${id}`, { method: 'DELETE', token });
-      if (editingRuleId === id) setEditingRuleId(null);
-      await queryClient.invalidateQueries({ queryKey: ['rules'] });
-      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to delete rule');
-    }
-  };
-
-  const pieData = preview
-    ? [
-        ...preview.items.map((item) => ({
-          name: item.ruleName,
-          value: Math.round(item.amountKobo / 100),
-        })),
-        ...(preview.remainingBalanceKobo > 0
-          ? [{ name: 'Retained Balance', value: Math.round(preview.remainingBalanceKobo / 100) }]
-          : []),
-      ]
-    : [];
+  const expectedKobo = salaryProfileQuery.data?.expectedSalaryKobo || 0;
 
   return (
     <AppShell
-      title={focusPreview ? 'Allocation Preview' : 'Allocation Rules & Preview'}
-      breadcrumb="Automation / Salary Rules"
+      title="Split Rules"
+      breadcrumb="Automate fixed & percentage salary allocations in priority order (1 = highest)"
+      action={
+        <div className="flex items-center gap-2">
+          <Link to="/cycles" className={btnSecondarySmCls}>
+            Salary Cycles
+          </Link>
+          <button type="button" onClick={openCreate} className={btnPrimarySmCls}>
+            <Plus className="w-4 h-4" />
+            Add New Rule
+          </button>
+        </div>
+      }
     >
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {!focusPreview && (
-          <div className="lg:col-span-5 bg-surface border border-line rounded-xl p-6 self-start">
-            <h2 className="text-base font-semibold text-ink">Create Allocation Rule</h2>
-            <p className="mt-1 text-xs text-ink-3">
-              Maximum of one split rule per beneficiary or internal wallet. Rules execute by priority order (1 = highest, max 10).
-            </p>
+      <div className="space-y-6">
+        {feedback && <div className={alertSuccessCls}>{feedback}</div>}
 
-            {error && (
-              <div className={`mt-4 ${alertErrorCls}`} role="alert">
-                {error}
-              </div>
-            )}
-
-            <form onSubmit={handleCreateRule} className="mt-5 space-y-4">
-              <div>
-                <label htmlFor="rule-name" className={labelCls}>
-                  Rule Name
-                </label>
-                <input
-                  id="rule-name"
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Mother Monthly Support"
-                  className={fieldCls}
-                />
-              </div>
-
-              <div>
-                <label htmlFor="rule-dest" className={labelCls}>
-                  Destination Type
-                </label>
-                <select
-                  id="rule-dest"
-                  value={destinationType}
-                  onChange={(e) => setDestinationType(e.target.value as 'beneficiary' | 'savings')}
-                  className={fieldCls}
-                >
-                  <option value="beneficiary">Beneficiary Bank Account</option>
-                  <option value="savings">PaySplit Internal Wallet</option>
-                </select>
-              </div>
-
-              {destinationType === 'beneficiary' ? (
-                <div>
-                  <label htmlFor="rule-ben" className={labelCls}>
-                    Beneficiary
-                  </label>
-                  <select
-                    id="rule-ben"
-                    value={beneficiaryId}
-                    onChange={(e) => setBeneficiaryId(e.target.value)}
-                    className={fieldCls}
-                  >
-                    {(benQuery.data?.beneficiaries ?? []).length === 0 ? (
-                      <option value="">No beneficiaries added yet</option>
-                    ) : (
-                      benQuery.data?.beneficiaries.map((b) => {
-                        const taken = usedBeneficiaryIds.has(b.id);
-                        return (
-                          <option key={b.id} value={b.id}>
-                            {b.name} ({b.bankName}){taken ? ' — Rule configured' : ''}
-                          </option>
-                        );
-                      })
-                    )}
-                  </select>
-                </div>
-              ) : (
-                <div>
-                  <label htmlFor="rule-wallet" className={labelCls}>
-                    Internal Wallet
-                  </label>
-                  <select
-                    id="rule-wallet"
-                    value={savingsWalletId}
-                    onChange={(e) => setSavingsWalletId(e.target.value)}
-                    className={fieldCls}
-                  >
-                    {(walletsQuery.data?.wallets ?? []).length === 0 ? (
-                      <option value="">No wallets found</option>
-                    ) : (
-                      walletsQuery.data?.wallets.map((w) => {
-                        const taken = usedWalletIds.has(w.id);
-                        return (
-                          <option key={w.id} value={w.id}>
-                            {w.name}{taken ? ' — Rule configured' : ''}
-                          </option>
-                        );
-                      })
-                    )}
-                  </select>
-                </div>
-              )}
-
-              {selectedDestinationHasRule && existingRuleForSelectedDestination && (
-                <div className={`${alertWarningCls} flex items-center justify-between gap-2`}>
-                  <span>
-                    This destination already has a rule (&ldquo;{existingRuleForSelectedDestination.name}&rdquo;).
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => beginEditRule(existingRuleForSelectedDestination)}
-                    className="px-2.5 py-1 text-xs font-semibold text-white bg-navy rounded-md whitespace-nowrap"
-                  >
-                    Edit Existing Rule
-                  </button>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="rule-type" className={labelCls}>
-                    Rule Type
-                  </label>
-                  <select
-                    id="rule-type"
-                    value={ruleType}
-                    onChange={(e) => setRuleType(e.target.value as 'fixed' | 'percentage')}
-                    className={fieldCls}
-                  >
-                    <option value="fixed">Fixed Amount (₦)</option>
-                    <option value="percentage">Percentage (%)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="rule-val" className={labelCls}>
-                    {ruleType === 'fixed' ? 'Amount (₦)' : 'Percent (%)'}
-                  </label>
-                  <input
-                    id="rule-val"
-                    type="text"
-                    value={valueInput}
-                    onChange={(e) => setValueInput(e.target.value)}
-                    placeholder={ruleType === 'fixed' ? '100000' : '10'}
-                    className={`${fieldCls} font-mono tabular-nums`}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="rule-prio" className={labelCls}>
-                  Execution Priority (1 = highest, 1–10)
-                </label>
-                <input
-                  id="rule-prio"
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={priority}
-                  onChange={(e) => setPriority(e.target.value)}
-                  className="mt-1 w-32 px-3 py-2 text-sm font-mono tabular-nums border border-line-strong rounded-lg"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting || selectedDestinationHasRule}
-                className="w-full py-2.5 px-4 text-sm font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-2"
-              >
-                <Plus className="w-4 h-4" />
-                {submitting ? 'Saving Rule...' : 'Save Rule'}
-              </button>
-            </form>
+        {/* Monthly Salary Baseline Card matching 23.10.40.png */}
+        <div className={cardCls}>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
+            <div>
+              <h2 className="text-base font-bold text-ink">Monthly Salary Baseline</h2>
+              <p className="text-xs text-ink-3">
+                Expected monthly salary:{' '}
+                <strong className="text-ink tabular-nums">
+                  {expectedKobo > 0 ? formatNgn(expectedKobo) : 'Not set (simulating ₦600,000.00)'}
+                </strong>
+                {salaryProfileQuery.data?.nextExpectedDate && (
+                  <> • Next payday: {formatDateOnly(salaryProfileQuery.data.nextExpectedDate)}</>
+                )}
+                {salaryProfileQuery.data?.isExpectedDateAwaited && (
+                  <span className="ml-2 font-semibold text-warning-text">• Expected — awaiting deposit</span>
+                )}
+              </p>
+            </div>
+            <Link to="/settings/salary" className="text-xs font-semibold text-brand-text hover:underline">
+              Edit Salary Baseline →
+            </Link>
           </div>
-        )}
 
-        <div className={`${focusPreview ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-6`}>
-          {!focusPreview && (
-            <div className={cardCls}>
-              <h2 className="text-base font-semibold text-ink mb-4">Configured Rules</h2>
-              {rulesQuery.isLoading && <LoadingRows count={3} />}
-              {rulesQuery.data && rulesQuery.data.rules.length === 0 && (
-                <p className="text-sm text-ink-3 py-6 text-center">No allocation rules created yet.</p>
-              )}
-              {rulesQuery.data && rulesQuery.data.rules.length > 0 && (
-                <div className="divide-y divide-line">
-                  {rulesQuery.data.rules.map((r) => {
-                    const isEditing = editingRuleId === r.id;
-                    return (
-                      <div key={r.id} className="py-3.5 space-y-3">
-                        {isEditing ? (
-                          <form onSubmit={handleSaveEditRule} className="p-4 rounded-xl bg-app border border-line space-y-3">
-                            <div className="text-xs font-semibold text-ink-2">
-                              Editing Rule · {r.destinationLabel}
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              <input
-                                type="text"
-                                value={editName}
-                                onChange={(e) => setEditName(e.target.value)}
-                                className={fieldSmCls}
-                                aria-label="Edit rule name"
-                              />
-                              <select
-                                value={editRuleType}
-                                onChange={(e) => setEditRuleType(e.target.value as 'fixed' | 'percentage')}
-                                className={fieldSmCls}
-                                aria-label="Edit rule type"
-                              >
-                                <option value="fixed">Fixed Amount (₦)</option>
-                                <option value="percentage">Percentage (%)</option>
-                              </select>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
-                              <input
-                                type="text"
-                                value={editValueInput}
-                                onChange={(e) => setEditValueInput(e.target.value)}
-                                placeholder={editRuleType === 'fixed' ? 'Amount (₦)' : 'Percent (%)'}
-                                className={`${fieldSmCls} font-mono`}
-                                aria-label="Edit rule value"
-                              />
-                              <input
-                                type="number"
-                                min={1}
-                                max={10}
-                                value={editPriority}
-                                onChange={(e) => setEditPriority(e.target.value)}
-                                className={`${fieldSmCls} font-mono`}
-                                aria-label="Edit rule priority"
-                              />
-                              <label className="flex items-center gap-2 text-xs text-ink-2">
-                                <input
-                                  type="checkbox"
-                                  checked={editIsActive}
-                                  onChange={(e) => setEditIsActive(e.target.checked)}
-                                  className="accent-brand"
-                                />
-                                Rule Enabled
-                              </label>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="submit"
-                                disabled={savingEdit}
-                                className="px-3.5 py-1.5 text-xs font-semibold text-on-brand bg-brand-solid rounded-lg"
-                              >
-                                {savingEdit ? 'Saving...' : 'Save Rule Changes'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingRuleId(null)}
-                                className="px-3 py-1.5 text-xs text-ink-2"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          </form>
-                        ) : (
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-mono text-ink-3">P{r.priority}</span>
-                                <span className="text-sm font-semibold text-ink">{r.name}</span>
-                              </div>
-                              <div className="text-xs text-ink-3 mt-0.5">
-                                {r.destinationLabel} ·{' '}
-                                {r.ruleType === 'fixed' ? 'Fixed' : 'Percentage of gross'}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-mono tabular-nums font-semibold text-ink mr-1">
-                                {r.ruleType === 'fixed'
-                                  ? formatNgn(r.fixedAmountKobo ?? 0)
-                                  : formatBpsAsPercent(r.percentageBps)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => beginEditRule(r)}
-                                className="p-1.5 text-ink-3 hover:text-ink border border-line rounded-md"
-                                aria-label={`Edit ${r.name}`}
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleToggleRule(r)}
-                                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${
-                                  r.isActive
-                                    ? 'border-success-line text-success-text bg-success-soft'
-                                    : 'border-line text-ink-3 bg-subtle'
-                                }`}
-                              >
-                                {r.isActive ? 'Enabled' : 'Disabled'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteRule(r.id)}
-                                className="p-1.5 text-ink-3 hover:text-danger-text"
-                                aria-label={`Delete ${r.name}`}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+          {simResult && (
+            <div className="space-y-3">
+              <div className="h-3.5 rounded-full bg-subtle overflow-hidden flex border border-line">
+                {simResult.items.map((item, idx) => {
+                  const widthPct =
+                    simResult.grossSalaryKobo > 0
+                      ? (item.amountKobo / simResult.grossSalaryKobo) * 100
+                      : 0;
+                  return (
+                    <div
+                      key={item.ruleId}
+                      style={{ width: `${widthPct}%`, backgroundColor: SLICE_COLORS[idx % SLICE_COLORS.length] }}
+                      title={`${item.ruleName}: ${formatNgn(item.amountKobo)}`}
+                    />
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <span className="text-ink-2">
+                  Total Allocated:{' '}
+                  <strong className="text-ink tabular-nums">{formatNgn(simResult.totalAllocatedKobo)}</strong>
+                </span>
+                <span className="text-ink-2">
+                  Spend Account Remainder:{' '}
+                  <strong className="text-ink tabular-nums">{formatNgn(simResult.remainingBalanceKobo)}</strong>
+                </span>
+              </div>
             </div>
           )}
+        </div>
 
-          {/* Live Allocation Preview */}
-          <div className={cardCls}>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-line">
-              <div>
-                <h2 className="text-base font-semibold text-ink">Allocation Preview Simulator</h2>
-                <p className="text-xs text-ink-3">
-                  Evaluates rules in priority order. Unfundable rules are skipped and remainder stays in your salary account.
-                </p>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Rules Table */}
+          <div className={`${cardCls} lg:col-span-7`}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <div className="inline-flex rounded-lg border border-line bg-subtle p-1 self-start">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['active', 'Active'],
+                    ['paused', 'Paused'],
+                    ['draft', 'Draft'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setStatusTab(k)}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold ${
+                      statusTab === k ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={previewSalaryInput}
-                  onChange={(e) => setPreviewSalaryInput(e.target.value)}
-                  className={`${fieldSmCls} w-36 font-mono tabular-nums`}
-                  aria-label="Preview salary in NGN"
-                />
-                <button
-                  type="button"
-                  onClick={() => void runPreview()}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-navy rounded-lg whitespace-nowrap"
-                >
-                  Recalculate
-                </button>
-              </div>
+              <SearchField value={search} onChange={setSearch} placeholder="Search rules..." className="w-full sm:w-52" />
             </div>
 
-            {preview && (
-              <div className="mt-5 space-y-5">
-                {!preview.isValid && (
-                  <div className={`${alertErrorCls} space-y-1`}>
-                    {preview.validationErrors.map((err, i) => (
-                      <div key={i}>{err}</div>
+            {rulesQuery.isLoading ? (
+              <LoadingRows count={4} />
+            ) : filteredRules.length === 0 ? (
+              <div className="py-12 text-center text-xs text-ink-3 border border-dashed border-line rounded-xl">
+                No split rules in this filter. Click &ldquo;+ Add New Rule&rdquo; to automate your salary.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-line text-left text-xs text-ink-3">
+                      <th className="py-2 pr-2 font-medium">Priority</th>
+                      <th className="py-2 pr-3 font-medium">Rule &amp; Destination</th>
+                      <th className="py-2 pr-3 font-medium">Allocation</th>
+                      <th className="py-2 pr-3 font-medium">Status</th>
+                      <th className="py-2 text-right font-medium">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {filteredRules.map((r) => (
+                      <tr key={r.id} className="hover:bg-hover/35">
+                        <td className="py-3 pr-2 font-mono text-xs font-bold text-ink">P{r.priority}</td>
+                        <td className="py-3 pr-3">
+                          <Link to={`/rules/${r.id}`} className="font-semibold text-ink hover:text-brand-text">
+                            {r.name}
+                          </Link>
+                          <div className="text-xs text-ink-3">
+                            {r.destinationType === 'savings' ? 'Wallet' : 'Beneficiary'} • {r.destinationLabel}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3 font-semibold text-ink tabular-nums whitespace-nowrap">
+                          {r.ruleType === 'fixed'
+                            ? formatNgn(r.fixedAmountKobo ?? 0)
+                            : formatBpsAsPercent(r.percentageBps)}
+                        </td>
+                        <td className="py-3 pr-3">
+                          <StatusText status={r.status || (r.isActive ? 'active' : 'paused')} />
+                        </td>
+                        <td className="py-3 text-right">
+                          <div className="inline-flex items-center gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => statusToggleMutation.mutate(r)}
+                              title={r.status === 'active' ? 'Pause rule' : 'Activate rule'}
+                              className="text-ink-2 hover:text-ink"
+                            >
+                              {r.status === 'active' ? (
+                                <PauseCircle className="w-4 h-4" />
+                              ) : (
+                                <PlayCircle className="w-4 h-4 text-brand-text" />
+                              )}
+                            </button>
+                            <button type="button" onClick={() => openEdit(r)} className="text-brand-text hover:underline">
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteMutation.mutate(r.id)}
+                              className="text-danger-text hover:text-danger"
+                              aria-label={`Delete ${r.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Allocation Simulator Card */}
+          <div className={`${cardCls} lg:col-span-5 ${focusPreview ? 'ring-2 ring-brand' : ''}`}>
+            <div className="flex items-center gap-2 mb-3">
+              <Calculator className="w-4 h-4 text-brand-text" />
+              <h2 className="text-base font-bold text-ink">Allocation Simulator</h2>
+            </div>
+            <div>
+              <label className={labelXsCls}>Test Incoming Salary (NGN)</label>
+              <input
+                value={simSalaryNaira}
+                onChange={(e) => setSimSalaryNaira(e.target.value)}
+                className={fieldCls}
+              />
+            </div>
+
+            {simResult && (
+              <div className="mt-4 space-y-3">
+                <div className="h-44">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={[
+                          ...simResult.items.map((it, idx) => ({
+                            name: it.ruleName,
+                            value: Math.round(it.amountKobo / 100),
+                            color: SLICE_COLORS[idx % SLICE_COLORS.length],
+                          })),
+                          ...(simResult.remainingBalanceKobo > 0
+                            ? [
+                                {
+                                  name: 'Salary Remainder',
+                                  value: Math.round(simResult.remainingBalanceKobo / 100),
+                                  color: '#93aec4',
+                                },
+                              ]
+                            : []),
+                        ]}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={42}
+                        outerRadius={66}
+                        stroke="none"
+                      >
+                        {[
+                          ...simResult.items.map((it, idx) => (
+                            <Cell key={it.ruleId} fill={SLICE_COLORS[idx % SLICE_COLORS.length]} />
+                          )),
+                          ...(simResult.remainingBalanceKobo > 0 ? [<Cell key="rem" fill="#93aec4" />] : []),
+                        ]}
+                      </Pie>
+                      <Tooltip formatter={(val) => formatNgn(Number(val ?? 0) * 100)} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {simResult.skippedItems.length > 0 && (
+                  <div className={alertWarningCls}>
+                    <div className="font-semibold">Skipped due to insufficient funds:</div>
+                    {simResult.skippedItems.map((s) => (
+                      <div key={s.ruleId} className="mt-1">
+                        P{s.priority} {s.ruleName}: {s.skipReason}
+                      </div>
                     ))}
                   </div>
                 )}
 
-                {preview.skippedInsufficientFundsCount > 0 && (
-                  <div className={`${alertWarningCls} space-y-2`}>
-                    <div className="flex items-center gap-2 font-semibold">
-                      <AlertTriangle className="w-4 h-4 text-warning-text shrink-0" />
+                <div className="divide-y divide-line rounded-xl border border-line text-xs">
+                  {simResult.items.map((item) => (
+                    <div key={item.ruleId} className="px-3 py-2 flex items-center justify-between">
                       <span>
-                        {preview.skippedInsufficientFundsCount} rule(s) skipped due to insufficient remaining salary
+                        <strong>P{item.priority}</strong> • {item.ruleName}
                       </span>
+                      <span className="font-semibold text-ink tabular-nums">{formatNgn(item.amountKobo)}</span>
                     </div>
-                    <div className="divide-y divide-warning-line/60">
-                      {preview.skippedItems.map((s) => (
-                        <div key={s.ruleId} className="py-1.5 flex items-center justify-between gap-2">
-                          <div>
-                            <span className="font-medium">P{s.priority} · {s.ruleName}</span>
-                            {s.skipReason && <span className="block text-warning-text">{s.skipReason}</span>}
-                          </div>
-                          <span className="font-mono tabular-nums font-semibold">
-                            {formatNgn(s.amountKobo)} (Skipped)
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="p-3 bg-app rounded-lg border border-line">
-                    <div className="text-xs text-ink-3">Incoming Salary</div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums">
-                      {formatNgn(preview.grossSalaryKobo)}
-                    </div>
-                  </div>
-                  <div className="p-3 bg-app rounded-lg border border-line">
-                    <div className="text-xs text-ink-3">Total Allocated</div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-brand-text">
-                      {formatNgn(preview.totalAllocatedKobo)}
-                    </div>
-                  </div>
-                  <div className="p-3 bg-app rounded-lg border border-line">
-                    <div className="text-xs text-ink-3">Remaining Balance</div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums">
-                      {formatNgn(preview.remainingBalanceKobo)}
-                    </div>
+                  ))}
+                  <div className="px-3 py-2 flex items-center justify-between bg-subtle/50 font-semibold">
+                    <span>Remaining in Salary Account</span>
+                    <span className="tabular-nums">{formatNgn(simResult.remainingBalanceKobo)}</span>
                   </div>
                 </div>
-
-                {pieData.length > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                    <div className="md:col-span-5 h-48">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie data={pieData} dataKey="value" nameKey="name" innerRadius={42} outerRadius={74}>
-                            {pieData.map((_, idx) => (
-                              <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
-                            ))}
-                          </Pie>
-                          <Tooltip />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </div>
-                    <div className="md:col-span-7 divide-y divide-line text-sm">
-                      {preview.items.map((item) => (
-                        <div key={item.ruleId} className="py-2 flex justify-between gap-2">
-                          <div>
-                            <div className="font-medium text-ink">P{item.priority} · {item.ruleName}</div>
-                            <div className="text-xs text-ink-3">{item.destinationLabel}</div>
-                          </div>
-                          <div className="font-mono tabular-nums font-semibold text-ink">
-                            {formatNgn(item.amountKobo)}
-                          </div>
-                        </div>
-                      ))}
-                      <div className="py-2 flex justify-between gap-2 text-brand-text font-medium">
-                        <span>Retained Collection Balance</span>
-                        <span className="font-mono tabular-nums">{formatNgn(preview.remainingBalanceKobo)}</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* 2-Step Create / Edit Split Rule Modal matching 23.10.55.png */}
+      {modalOpen && (
+        <ModalFrame
+          title={editingRule ? 'Edit Split Rule' : 'Create Salary Split Rule'}
+          subtitle={
+            modalStep === 'configure'
+              ? 'Step 1 of 2 • Configure rule priority, destination, and amount'
+              : 'Step 2 of 2 • Review rule summary before activating'
+          }
+          onClose={() => setModalOpen(false)}
+        >
+          {formError && (
+            <div className={`${alertErrorCls} mb-4`}>
+              <p>{formError}</p>
+              {duplicateRuleId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const existing = rules.find((r) => r.id === duplicateRuleId);
+                    if (existing) openEdit(existing);
+                  }}
+                  className="mt-1.5 font-semibold underline"
+                >
+                  Edit Existing Rule Instead →
+                </button>
+              )}
+            </div>
+          )}
+
+          {modalStep === 'configure' ? (
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setFormError(null);
+                setModalStep('review');
+              }}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className={labelXsCls}>Rule Name</label>
+                  <input
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Monthly Rent Vault"
+                    className={fieldCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelXsCls}>Priority (1–10)</label>
+                  <select value={priority} onChange={(e) => setPriority(e.target.value)} className={fieldCls}>
+                    {Array.from({ length: 10 }, (_, i) => i + 1).map((p) => (
+                      <option key={p} value={String(p)}>
+                        P{p} {p === 1 ? '(First)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <span className={labelXsCls}>Destination Type</span>
+                <div className="mt-1.5 grid grid-cols-2 gap-3">
+                  {(
+                    [
+                      ['savings', 'Move to Wallet'],
+                      ['beneficiary', 'Send to Beneficiary'],
+                    ] as const
+                  ).map(([type, label]) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => setDestinationType(type)}
+                      className={`rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition-all ${
+                        destinationType === type
+                          ? 'border-brand bg-brand-soft text-brand-text'
+                          : 'border-line bg-surface text-ink-2 hover:bg-hover'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {destinationType === 'savings' ? (
+                <div>
+                  <label className={labelXsCls}>Target Wallet (max 1 rule per wallet)</label>
+                  <select
+                    required
+                    value={savingsWalletId}
+                    onChange={(e) => setSavingsWalletId(e.target.value)}
+                    className={fieldCls}
+                  >
+                    {wallets.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.category})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className={labelXsCls}>Target Beneficiary (max 1 rule per beneficiary)</label>
+                  <select
+                    required
+                    value={beneficiaryId}
+                    onChange={(e) => setBeneficiaryId(e.target.value)}
+                    className={fieldCls}
+                  >
+                    {beneficiaries.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} — {b.bankName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <span className={labelXsCls}>Allocation Method</span>
+                <div className="mt-1.5 grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setRuleType('fixed')}
+                    className={`rounded-lg border py-2 text-xs font-semibold ${
+                      ruleType === 'fixed'
+                        ? 'border-brand bg-brand-soft text-brand-text'
+                        : 'border-line bg-surface text-ink-2'
+                    }`}
+                  >
+                    Fixed Amount (₦)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRuleType('percentage')}
+                    className={`rounded-lg border py-2 text-xs font-semibold ${
+                      ruleType === 'percentage'
+                        ? 'border-brand bg-brand-soft text-brand-text'
+                        : 'border-line bg-surface text-ink-2'
+                    }`}
+                  >
+                    Percentage (%)
+                  </button>
+                </div>
+              </div>
+
+              {ruleType === 'fixed' ? (
+                <div>
+                  <label className={labelXsCls}>Fixed Amount (NGN)</label>
+                  <input
+                    required
+                    value={fixedNaira}
+                    onChange={(e) => setFixedNaira(e.target.value)}
+                    placeholder="100000"
+                    className={fieldCls}
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className={labelXsCls}>Percentage of Gross Salary (%)</label>
+                  <input
+                    required
+                    value={percentStr}
+                    onChange={(e) => setPercentStr(e.target.value)}
+                    placeholder="15"
+                    className={fieldCls}
+                  />
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setModalOpen(false)} className={btnSecondarySmCls}>
+                  Cancel
+                </button>
+                <button type="submit" className={btnPrimarySmCls}>
+                  Review Rule →
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-line bg-subtle/60 p-4 space-y-2.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-ink-3">Rule Name</span>
+                  <span className="font-semibold text-ink">{name}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-ink-3">Priority Order</span>
+                  <span className="font-semibold text-ink">P{priority}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-ink-3">Destination</span>
+                  <span className="font-semibold text-ink">
+                    {destinationType === 'savings'
+                      ? wallets.find((w) => w.id === savingsWalletId)?.name ?? 'Wallet'
+                      : beneficiaries.find((b) => b.id === beneficiaryId)?.name ?? 'Beneficiary'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-ink-3">Allocation</span>
+                  <span className="font-bold text-ink tabular-nums">
+                    {ruleType === 'fixed'
+                      ? formatNgn(nairaStringToKobo(fixedNaira) ?? 0)
+                      : `${percentStr}% of incoming salary`}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <button type="button" onClick={() => setModalStep('configure')} className={btnSecondarySmCls}>
+                  ← Edit Configuration
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={saveRuleMutation.isPending}
+                    onClick={() => saveRuleMutation.mutate('draft')}
+                    className={btnSecondarySmCls}
+                  >
+                    Save as Draft
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saveRuleMutation.isPending}
+                    onClick={() => saveRuleMutation.mutate('active')}
+                    className={btnNavySmCls}
+                  >
+                    {saveRuleMutation.isPending ? 'Saving...' : 'Activate Split Rule'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </ModalFrame>
+      )}
+    </AppShell>
+  );
+}
+
+export function RuleDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const { getAccessToken } = usePaySplitAuth();
+  const queryClient = useQueryClient();
+
+  const detailQuery = useQuery({
+    queryKey: ['rule-detail', id],
+    enabled: Boolean(id),
+    queryFn: async () => {
+      const token = await getAccessToken();
+      return apiFetch<RuleDetailResponse>(`/api/v1/rules/${id}`, { token });
+    },
+  });
+
+  const toggleMutation = useMutation({
+    mutationFn: async (nextStatus: 'active' | 'paused') => {
+      const token = await getAccessToken();
+      return apiFetch(`/api/v1/rules/${id}`, {
+        method: 'PUT',
+        token,
+        body: { status: nextStatus },
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['rule-detail', id] });
+      void queryClient.invalidateQueries({ queryKey: ['rules'] });
+    },
+  });
+
+  if (detailQuery.isLoading) {
+    return (
+      <AppShell title="Rule Details">
+        <LoadingRows count={4} />
+      </AppShell>
+    );
+  }
+
+  const data = detailQuery.data;
+  if (!data) {
+    return (
+      <AppShell title="Rule Not Found">
+        <div className={alertErrorCls}>Unable to load split rule details.</div>
+      </AppShell>
+    );
+  }
+
+  const { rule, totalAllocatedKobo, executions } = data;
+  const destPath =
+    rule.destinationType === 'savings' && rule.savingsWalletId
+      ? `/savings/${rule.savingsWalletId}`
+      : rule.beneficiaryId
+        ? `/beneficiaries/${rule.beneficiaryId}`
+        : '/destinations';
+
+  return (
+    <AppShell
+      title={rule.name}
+      breadcrumb={`Priority P${rule.priority} • ${rule.destinationLabel}`}
+      action={
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/rules" className={btnSecondarySmCls}>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            All Rules
+          </Link>
+          <button
+            type="button"
+            disabled={toggleMutation.isPending}
+            onClick={() => toggleMutation.mutate(rule.status === 'active' ? 'paused' : 'active')}
+            className={btnSecondarySmCls}
+          >
+            {rule.status === 'active' ? 'Pause Rule' : 'Activate Rule'}
+          </button>
+          <Link to={destPath} className={btnPrimarySmCls}>
+            View Destination →
+          </Link>
+        </div>
+      }
+    >
+      <div className="space-y-6">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className={cardClsSm}>
+            <div className="text-xs text-ink-3">Allocation Formula</div>
+            <div className="mt-1.5 text-2xl font-bold text-ink tabular-nums">
+              {rule.ruleType === 'fixed'
+                ? formatNgn(rule.fixedAmountKobo ?? 0)
+                : formatBpsAsPercent(rule.percentageBps)}
+            </div>
+            <div className="mt-1 text-xs text-ink-3 capitalize">{rule.ruleType} rule • Priority P{rule.priority}</div>
+          </div>
+
+          <div className={cardClsSm}>
+            <div className="text-xs text-ink-3">Total Allocated to Date</div>
+            <div className="mt-1.5 text-2xl font-bold text-ink tabular-nums">{formatNgn(totalAllocatedKobo)}</div>
+            <div className="mt-1 text-xs text-ink-3">{executions.length} cycle execution record(s)</div>
+          </div>
+
+          <div className={cardClsSm}>
+            <div className="text-xs text-ink-3">Current Status</div>
+            <div className="mt-2">
+              <StatusText status={rule.status} />
+            </div>
+            <div className="mt-2 text-xs text-ink-3">Created {formatDateOnly(rule.createdAt)}</div>
+          </div>
+        </div>
+
+        <div className={cardCls}>
+          <h2 className="text-base font-bold text-ink mb-4">Cycle Execution History</h2>
+          {executions.length === 0 ? (
+            <div className="py-10 text-center text-xs text-ink-3 border border-dashed border-line rounded-xl">
+              This rule has not executed on a salary cycle yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-line text-left text-xs text-ink-3">
+                    <th className="py-2 pr-3 font-medium">Executed At</th>
+                    <th className="py-2 pr-3 font-medium">Salary Cycle</th>
+                    <th className="py-2 pr-3 font-medium">Cycle Gross</th>
+                    <th className="py-2 pr-3 font-medium">Allocated</th>
+                    <th className="py-2 pr-3 font-medium">Status</th>
+                    <th className="py-2 text-right font-medium">Transaction</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {executions.map((ex) => (
+                    <tr key={ex.id}>
+                      <td className="py-2.5 pr-3 text-xs text-ink-3">{formatDateTime(ex.executedAt)}</td>
+                      <td className="py-2.5 pr-3 font-mono text-xs text-ink-2">
+                        <Link to={`/cycles/${ex.salaryCycleId}`} className="hover:underline text-brand-text">
+                          {ex.cycleReference}
+                        </Link>
+                      </td>
+                      <td className="py-2.5 pr-3 text-xs text-ink-2 tabular-nums">
+                        {formatNgn(ex.cycleGrossAmountKobo)}
+                      </td>
+                      <td className="py-2.5 pr-3 font-semibold text-ink tabular-nums">{formatNgn(ex.amountKobo)}</td>
+                      <td className="py-2.5 pr-3">
+                        <StatusText status={ex.status} />
+                        {ex.skipReason && <div className="text-[11px] text-warning-text mt-0.5">{ex.skipReason}</div>}
+                      </td>
+                      <td className="py-2.5 text-right text-xs">
+                        {ex.paymentTransactionId ? (
+                          <Link
+                            to={`/transactions/${ex.paymentTransactionId}`}
+                            className="font-semibold text-brand-text hover:underline"
+                          >
+                            View Ledger →
+                          </Link>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
     </AppShell>

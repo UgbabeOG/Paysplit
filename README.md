@@ -130,6 +130,7 @@ Intended split deployment: frontend on Vercel, Go API as a container on Render o
 - [Tool choices](./docs/tool-choices.md)
 - [Database design](./docs/database-design.md)
 - [API documentation](./docs/api-documentation.md)
+- [OpenAPI 3.0 specification](./docs/openapi.yaml)
 
 ## Known limitations
 

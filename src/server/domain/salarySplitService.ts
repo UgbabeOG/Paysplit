@@ -238,19 +238,25 @@ export class SalarySplitService {
       percentage_bps: number | null;
       priority: number;
       is_active: boolean;
+      status: 'active' | 'paused' | 'draft' | null;
       created_at: string;
       beneficiary_name: string | null;
+      beneficiary_category: string | null;
       beneficiary_active: boolean | null;
       savings_name: string | null;
+      savings_category: string | null;
       wallet_status: string | null;
     }>(
       `SELECT
          ar.id, ar.name, ar.destination_type, ar.beneficiary_id, ar.savings_wallet_id,
          ar.rule_type, ar.fixed_amount_kobo, ar.percentage_bps, ar.priority, ar.is_active,
+         ar.status,
          ar.created_at::text AS created_at,
          b.name AS beneficiary_name,
+         b.category AS beneficiary_category,
          b.is_active AS beneficiary_active,
          sw.name AS savings_name,
+         sw.category AS savings_category,
          sw.status AS wallet_status
        FROM allocation_rules ar
        LEFT JOIN beneficiaries b ON b.id = ar.beneficiary_id
@@ -260,27 +266,39 @@ export class SalarySplitService {
       [userId],
     );
 
-    return res.rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      destinationType: row.destination_type,
-      beneficiaryId: row.beneficiary_id,
-      savingsWalletId: row.savings_wallet_id,
-      destinationLabel:
-        row.destination_type === 'savings'
-          ? row.savings_name || 'Savings Wallet'
-          : row.beneficiary_name || 'Beneficiary',
-      ruleType: row.rule_type,
-      fixedAmountKobo: row.fixed_amount_kobo !== null ? Number(row.fixed_amount_kobo) : null,
-      percentageBps: row.percentage_bps !== null ? Number(row.percentage_bps) : null,
-      priority: Number(row.priority),
-      isActive: Boolean(row.is_active),
-      destinationActive:
-        row.destination_type === 'savings'
-          ? row.wallet_status !== 'paused'
-          : row.beneficiary_active !== false,
-      createdAt: row.created_at,
-    }));
+    return res.rows.map((row) => {
+      const normalizedStatus = (row.status || (row.is_active ? 'active' : 'paused')) as
+        | 'active'
+        | 'paused'
+        | 'draft';
+      const isActive = normalizedStatus === 'active' && Boolean(row.is_active);
+      return {
+        id: row.id,
+        name: row.name,
+        destinationType: row.destination_type,
+        beneficiaryId: row.beneficiary_id,
+        savingsWalletId: row.savings_wallet_id,
+        destinationLabel:
+          row.destination_type === 'savings'
+            ? row.savings_name || 'Savings Wallet'
+            : row.beneficiary_name || 'Beneficiary',
+        destinationCategory:
+          row.destination_type === 'savings'
+            ? row.savings_category || 'Savings'
+            : row.beneficiary_category || 'Other',
+        ruleType: row.rule_type,
+        fixedAmountKobo: row.fixed_amount_kobo !== null ? Number(row.fixed_amount_kobo) : null,
+        percentageBps: row.percentage_bps !== null ? Number(row.percentage_bps) : null,
+        priority: Number(row.priority),
+        isActive,
+        status: normalizedStatus,
+        destinationActive:
+          row.destination_type === 'savings'
+            ? row.wallet_status !== 'paused'
+            : row.beneficiary_active !== false,
+        createdAt: row.created_at,
+      };
+    });
   }
 
   public async processSalaryCycle(
@@ -1103,6 +1121,8 @@ export class SalarySplitService {
   ): Promise<{
     wallet: { id: string; name: string; category: string; targetKobo: number; balanceKobo: number; status: string };
     transactionId: string;
+    feeKobo: number;
+    netAmountKobo: number;
     duplicate?: boolean;
     reconciliation: Awaited<ReturnType<typeof reconcileUserBalances>>;
   }> {
@@ -1161,6 +1181,8 @@ export class SalarySplitService {
               status: ew.status,
             },
             transactionId: existingTx.rows[0].id,
+            feeKobo: 0,
+            netAmountKobo: amountKobo,
             duplicate: true,
             reconciliation,
           };
@@ -1259,6 +1281,8 @@ export class SalarySplitService {
           status: uw.status,
         },
         transactionId: ptRes.rows[0].id,
+        feeKobo: 0,
+        netAmountKobo: amountKobo,
         reconciliation,
       };
     });

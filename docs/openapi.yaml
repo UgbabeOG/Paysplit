@@ -1,0 +1,941 @@
+openapi: 3.0.3
+info:
+  title: PaySplit Financial API
+  version: 1.2.0
+  description: >
+    Automated salary-collection and rule-based split disbursement API backed by
+    a double-entry integer-kobo ledger, strict KYC gating, idempotent webhook
+    processing, and provider-abstracted verification & payment adapters.
+servers:
+  - url: /
+    description: Same-origin API server
+tags:
+  - name: System
+  - name: Auth
+  - name: Profile
+  - name: KYC
+  - name: Dashboard
+  - name: Salary & Collection
+  - name: Wallets
+  - name: Beneficiaries
+  - name: Split Rules
+  - name: Salary Cycles & Execution
+  - name: Transactions & Statements
+  - name: Notifications
+  - name: Webhooks
+  - name: Admin
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Employee JWT or Clerk session token
+    adminBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Isolated Compliance & Admin session token
+    paystackSignature:
+      type: apiKey
+      in: header
+      name: x-paystack-signature
+      description: HMAC-SHA512 signature over raw request payload
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+        kycStatus:
+          type: string
+        existingRuleId:
+          type: string
+          format: uuid
+        details:
+          type: array
+          items:
+            type: object
+
+    KycStatusEnum:
+      type: string
+      enum:
+        - unverified
+        - in_progress
+        - pending
+        - requires_review
+        - verified
+        - rejected
+        - reverification_required
+
+    RuleStatusEnum:
+      type: string
+      enum: [active, paused, draft]
+
+    WalletCategoryEnum:
+      type: string
+      enum: [Savings, Emergency, Rent, Bills, Education, Travel, Investment, Other]
+
+    BeneficiaryCategoryEnum:
+      type: string
+      enum: [Family, Personal, Rent, Utilities, Education, Bills, Friends, Business, Other]
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Service liveness check
+      responses:
+        '200':
+          description: Service alive
+
+  /ready:
+    get:
+      tags: [System]
+      summary: Database readiness check
+      responses:
+        '200':
+          description: Database connected
+
+  /api/v1/auth/config:
+    get:
+      tags: [Auth]
+      summary: Public authentication and provider capability flags
+      responses:
+        '200':
+          description: Auth mode and provider status
+
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register an employee account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, firstName, lastName]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                confirmPassword: { type: string }
+                firstName: { type: string }
+                lastName: { type: string }
+                phone: { type: string }
+                country: { type: string, example: NG }
+      responses:
+        '201':
+          description: Registered and session token returned
+        '400':
+          description: Validation error (e.g. password mismatch)
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: Authenticated session token and user profile
+        '401':
+          description: Invalid credentials
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      security: [{ bearerAuth: [] }]
+      summary: Revoke active user tokens
+      responses:
+        '200':
+          description: Logged out
+
+  /api/v1/auth/verify-email:
+    post:
+      tags: [Auth]
+      security: [{ bearerAuth: [] }]
+      summary: Verify 6-digit email OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, pattern: '^\\d{6}$' }
+      responses:
+        '200':
+          description: Email verified
+
+  /api/v1/auth/resend-verification:
+    post:
+      tags: [Auth]
+      security: [{ bearerAuth: [] }]
+      summary: Resend 6-digit email verification code
+      responses:
+        '200':
+          description: Code dispatched
+
+  /api/v1/auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Request password reset token
+      responses:
+        '200':
+          description: Reset instructions dispatched
+
+  /api/v1/auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Complete password reset and revoke old sessions
+      responses:
+        '200':
+          description: Password updated
+
+  /api/v1/me:
+    get:
+      tags: [Profile]
+      security: [{ bearerAuth: [] }]
+      summary: Current user profile and KYC/onboarding status
+      responses:
+        '200':
+          description: User profile
+    put:
+      tags: [Profile]
+      security: [{ bearerAuth: [] }]
+      summary: Update profile basics or onboarding completion
+      responses:
+        '200':
+          description: Updated user profile
+
+  /api/v1/me/password:
+    put:
+      tags: [Profile]
+      security: [{ bearerAuth: [] }]
+      summary: Change current password and issue refreshed token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 8 }
+                confirmPassword: { type: string }
+      responses:
+        '200':
+          description: Password updated with new JWT token
+        '401':
+          description: Current password incorrect
+
+  /api/v1/me/notification-preferences:
+    get:
+      tags: [Profile]
+      security: [{ bearerAuth: [] }]
+      summary: Fetch optional notification preferences and mandatory alert categories
+      responses:
+        '200':
+          description: Notification preference toggles
+    put:
+      tags: [Profile]
+      security: [{ bearerAuth: [] }]
+      summary: Update optional notification preference toggles
+      responses:
+        '200':
+          description: Updated notification preferences
+
+  /api/v1/me/export:
+    get:
+      tags: [Profile]
+      security: [{ bearerAuth: [] }]
+      summary: Export personal financial & compliance records as JSON
+      responses:
+        '200':
+          description: Portable JSON data export
+
+  /api/v1/kyc/status:
+    get:
+      tags: [KYC]
+      security: [{ bearerAuth: [] }]
+      summary: Get KYC status, provider metadata, and masked identity numbers
+      responses:
+        '200':
+          description: KYC record summary
+
+  /api/v1/kyc/initiate:
+    post:
+      tags: [KYC]
+      security: [{ bearerAuth: [] }]
+      summary: Submit Nigeria (BVN or NIN) or International verification & liveness evidence
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [selfieBase64]
+              properties:
+                kycRegion: { type: string, enum: [NG, INTL] }
+                country: { type: string }
+                ngIdType: { type: string, enum: [bvn, nin] }
+                bvn: { type: string }
+                nin: { type: string }
+                documentType: { type: string }
+                documentNumber: { type: string }
+                dob: { type: string, format: date }
+                selfieBase64: { type: string }
+      responses:
+        '200':
+          description: KYC verified immediately
+        '202':
+          description: Submitted for review (`pending` or `requires_review`)
+        '400':
+          description: Invalid verification fields or unsupported code
+
+  /api/v1/dashboard:
+    get:
+      tags: [Dashboard]
+      security: [{ bearerAuth: [] }]
+      summary: Aggregated dashboard balances, wallets, active rules, cycles, and notifications
+      responses:
+        '200':
+          description: Dashboard snapshot
+
+  /api/v1/salary-profile:
+    get:
+      tags: [Salary & Collection]
+      security: [{ bearerAuth: [] }]
+      summary: Read expected salary, payday schedule, and awaiting-deposit status
+      responses:
+        '200':
+          description: Salary profile
+    put:
+      tags: [Salary & Collection]
+      security: [{ bearerAuth: [] }]
+      summary: Update employer name, expected monthly salary, payday (1-31), and auto-split preference
+      responses:
+        '200':
+          description: Updated salary profile
+
+  /api/v1/collection-accounts:
+    get:
+      tags: [Salary & Collection]
+      security: [{ bearerAuth: [] }]
+      summary: Read user dedicated collection account
+      responses:
+        '200':
+          description: Collection account details
+    post:
+      tags: [Salary & Collection]
+      security: [{ bearerAuth: [] }]
+      summary: Provision dedicated Paystack virtual salary collection account (requires verified KYC)
+      responses:
+        '201':
+          description: Dedicated collection account provisioned
+        '403':
+          description: Blocked because KYC is not verified (`KYC_NOT_VERIFIED`)
+
+  /api/v1/collection-accounts/requery:
+    post:
+      tags: [Salary & Collection]
+      security: [{ bearerAuth: [] }]
+      summary: Verify an incoming Paystack reference or requery DVA status
+      responses:
+        '200':
+          description: Payment verified or DVA requeried
+
+  /api/v1/wallets:
+    get:
+      tags: [Wallets]
+      security: [{ bearerAuth: [] }]
+      summary: List internal wallets with reconciled balance totals
+      responses:
+        '200':
+          description: Wallets list
+    post:
+      tags: [Wallets]
+      security: [{ bearerAuth: [] }]
+      summary: Create an internal categorized wallet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                category: { $ref: '#/components/schemas/WalletCategoryEnum' }
+                description: { type: string }
+                accentColor: { type: string, enum: [green, coral, purple, blue] }
+                targetKobo: { type: integer, minimum: 0 }
+      responses:
+        '201':
+          description: Wallet created
+
+  /api/v1/wallets/{id}:
+    get:
+      tags: [Wallets]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Wallet detail with stats, linked split rule, and wallet transaction history
+      responses:
+        '200':
+          description: Wallet detail
+    put:
+      tags: [Wallets]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Update wallet name, category, description, accent color, target, or status
+      responses:
+        '200':
+          description: Wallet updated
+    delete:
+      tags: [Wallets]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: force
+          schema: { type: boolean }
+      summary: Delete zero-balance wallet without pending transactions (`?force=true` cascades linked rule)
+      responses:
+        '200':
+          description: Wallet deleted
+        '409':
+          description: Blocked by balance, pending transaction, or linked split rule
+
+  /api/v1/wallets/{id}/withdraw-preview:
+    get:
+      tags: [Wallets]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: amountKobo
+          required: true
+          schema: { type: integer, minimum: 1 }
+      summary: Preview zero-fee wallet movement back to dedicated salary collection account
+      responses:
+        '200':
+          description: Movement breakdown with zero fee
+
+  /api/v1/wallets/{id}/withdraw:
+    post:
+      tags: [Wallets]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Move eligible funds from internal wallet back to collection account (requires verified KYC)
+      responses:
+        '200':
+          description: Funds moved with ledger reconciliation
+        '403':
+          description: Blocked because KYC is not verified (`KYC_NOT_VERIFIED`)
+
+  /api/v1/banks:
+    get:
+      tags: [Beneficiaries]
+      security: [{ bearerAuth: [] }]
+      summary: List supported Nigerian settlement banks
+      responses:
+        '200':
+          description: Bank list
+
+  /api/v1/beneficiaries:
+    get:
+      tags: [Beneficiaries]
+      security: [{ bearerAuth: [] }]
+      summary: List user beneficiaries with masked account numbers and narration
+      responses:
+        '200':
+          description: Beneficiaries list
+    post:
+      tags: [Beneficiaries]
+      security: [{ bearerAuth: [] }]
+      summary: Add and NUBAN-verify a payout beneficiary
+      responses:
+        '201':
+          description: Beneficiary added
+
+  /api/v1/beneficiaries/resolve:
+    post:
+      tags: [Beneficiaries]
+      security: [{ bearerAuth: [] }]
+      summary: Resolve bank account name from NUBAN + bank code
+      responses:
+        '200':
+          description: Resolved account name
+
+  /api/v1/beneficiaries/{id}:
+    get:
+      tags: [Beneficiaries]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Beneficiary detail view with stats, narration, linked rule, and transfer history
+      responses:
+        '200':
+          description: Beneficiary detail
+    put:
+      tags: [Beneficiaries]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Update beneficiary details or pause/activate status
+      responses:
+        '200':
+          description: Beneficiary updated
+    delete:
+      tags: [Beneficiaries]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: force
+          schema: { type: boolean }
+      summary: Delete beneficiary (`409 DESTINATION_IN_USE` unless `?force=true`)
+      responses:
+        '200':
+          description: Beneficiary deleted
+        '409':
+          description: Destination linked to split rule
+
+  /api/v1/rules:
+    get:
+      tags: [Split Rules]
+      security: [{ bearerAuth: [] }]
+      summary: List split rules ordered by priority (1-10)
+      responses:
+        '200':
+          description: Split rules list
+    post:
+      tags: [Split Rules]
+      security: [{ bearerAuth: [] }]
+      summary: Create a split rule (max 1 rule per destination wallet or beneficiary)
+      responses:
+        '201':
+          description: Rule created
+        '409':
+          description: Duplicate rule for destination (`RULE_EXISTS_FOR_DESTINATION`)
+
+  /api/v1/rules/{id}:
+    get:
+      tags: [Split Rules]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Split rule details and cycle execution log
+      responses:
+        '200':
+          description: Rule details
+    put:
+      tags: [Split Rules]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Update rule fields or status (`active`, `paused`, `draft`)
+      responses:
+        '200':
+          description: Rule updated
+    delete:
+      tags: [Split Rules]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Delete split rule
+      responses:
+        '200':
+          description: Rule deleted
+
+  /api/v1/allocations/preview:
+    post:
+      tags: [Split Rules]
+      security: [{ bearerAuth: [] }]
+      summary: Simulate priority-ordered integer-kobo split breakdown
+      responses:
+        '200':
+          description: Deterministic split preview
+
+  /api/v1/allocations/eligible:
+    get:
+      tags: [Salary Cycles & Execution]
+      security: [{ bearerAuth: [] }]
+      summary: Fetch eligible unsplit salary deposits and planned execution breakdown
+      responses:
+        '200':
+          description: Eligible salary cycles
+
+  /api/v1/allocations/run-now:
+    post:
+      tags: [Salary Cycles & Execution]
+      security: [{ bearerAuth: [] }]
+      summary: Manually execute active rules on next eligible or specified salary cycle (requires verified KYC)
+      responses:
+        '200':
+          description: Split executed
+        '403':
+          description: Blocked because KYC is not verified (`KYC_NOT_VERIFIED`)
+        '409':
+          description: No eligible salary cycle (`NO_ELIGIBLE_CYCLE`)
+
+  /api/v1/salary-cycles:
+    get:
+      tags: [Salary Cycles & Execution]
+      security: [{ bearerAuth: [] }]
+      summary: List user salary cycles
+      responses:
+        '200':
+          description: Salary cycles list
+
+  /api/v1/salary-cycles/{id}:
+    get:
+      tags: [Salary Cycles & Execution]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Detailed allocation breakdown for a salary cycle
+      responses:
+        '200':
+          description: Cycle breakdown
+
+  /api/v1/salary-cycles/{id}/process:
+    post:
+      tags: [Salary Cycles & Execution]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Idempotent split/retry execution on a specific salary cycle (requires verified KYC)
+      responses:
+        '200':
+          description: Cycle processed
+        '403':
+          description: Blocked because KYC is not verified
+
+  /api/v1/transactions:
+    get:
+      tags: [Transactions & Statements]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: scope
+          schema: { type: string, enum: [wallet, beneficiary] }
+        - in: query
+          name: status
+          schema: { type: string }
+        - in: query
+          name: txType
+          schema: { type: string }
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: from
+          schema: { type: string, format: date-time }
+        - in: query
+          name: to
+          schema: { type: string, format: date-time }
+        - in: query
+          name: limit
+          schema: { type: integer }
+        - in: query
+          name: offset
+          schema: { type: integer }
+      summary: Search & paginate ledger-backed payment transactions
+      responses:
+        '200':
+          description: Paginated transaction list
+
+  /api/v1/transactions/{id}:
+    get:
+      tags: [Transactions & Statements]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Transaction detail including double-entry debit/credit journal entries
+      responses:
+        '200':
+          description: Transaction detail
+
+  /api/v1/transactions/{id}/receipt:
+    get:
+      tags: [Transactions & Statements]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: format
+          schema: { type: string, enum: [json, pdf] }
+      summary: Downloadable JSON or PDF transaction receipt
+      responses:
+        '200':
+          description: Transaction receipt
+
+  /api/v1/transactions/{id}/reverse:
+    post:
+      tags: [Transactions & Statements]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Reverse a failed payout allocation back to collection account
+      responses:
+        '200':
+          description: Reversed
+
+  /api/v1/statements:
+    get:
+      tags: [Transactions & Statements]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: format
+          schema: { type: string, enum: [json, csv, pdf] }
+        - in: query
+          name: from
+          schema: { type: string, format: date-time }
+        - in: query
+          name: to
+          schema: { type: string, format: date-time }
+      summary: Account statement and double-entry reconciliation in JSON, CSV, or PDF format
+      responses:
+        '200':
+          description: Account statement
+
+  /api/v1/notifications:
+    get:
+      tags: [Notifications]
+      security: [{ bearerAuth: [] }]
+      summary: List user notifications
+      responses:
+        '200':
+          description: Notifications list
+
+  /api/v1/notifications/{id}/read:
+    post:
+      tags: [Notifications]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Mark a notification as read
+      responses:
+        '200':
+          description: Marked read
+
+  /api/v1/notifications/read-all:
+    post:
+      tags: [Notifications]
+      security: [{ bearerAuth: [] }]
+      summary: Mark all notifications as read
+      responses:
+        '200':
+          description: Marked read
+
+  /api/v1/webhooks/payments:
+    post:
+      tags: [Webhooks]
+      security: [{ paystackSignature: [] }]
+      summary: Paystack dedicated-collection-account credit & transfer outcome webhook
+      responses:
+        '200':
+          description: Webhook verified and idempotently processed
+        '401':
+          description: Invalid HMAC-SHA512 signature
+
+  /api/v1/admin/status:
+    get:
+      tags: [Admin]
+      summary: Admin bootstrap status check
+      responses:
+        '200':
+          description: Admin configuration status
+
+  /api/v1/admin/bootstrap:
+    post:
+      tags: [Admin]
+      summary: Development initial admin claim
+      responses:
+        '201':
+          description: Admin account initialized
+
+  /api/v1/admin/login:
+    post:
+      tags: [Admin]
+      summary: Authenticate isolated admin session
+      responses:
+        '200':
+          description: Admin session token
+
+  /api/v1/admin/logout:
+    post:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      summary: Invalidate active admin tokens
+      responses:
+        '200':
+          description: Signed out
+
+  /api/v1/admin/me:
+    get:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      summary: Read admin profile
+      responses:
+        '200':
+          description: Admin profile
+    put:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      summary: Update admin name, phone, or password
+      responses:
+        '200':
+          description: Updated admin profile
+
+  /api/v1/admin/overview:
+    get:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      summary: Admin platform KPIs, recent employees, and recent salary payments
+      responses:
+        '200':
+          description: Overview metrics
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      summary: Search and filter managed employees
+      responses:
+        '200':
+          description: Employee list with KYC & test pay-in eligibility
+
+  /api/v1/admin/users/{id}:
+    get:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Comprehensive employee profile, KYC details, wallets, masked beneficiaries, rules, cycles, and ledger reconciliation
+      responses:
+        '200':
+          description: Employee detail
+
+  /api/v1/admin/users/{id}/kyc:
+    post:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Apply compliance KYC decision (`verified`, `requires_review`, `rejected`, `reverification_required`)
+      responses:
+        '200':
+          description: KYC decision recorded
+
+  /api/v1/admin/users/{id}/test-payin:
+    post:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      summary: Simulate sandbox incoming salary pay-in to verified employee dedicated collection account
+      responses:
+        '201':
+          description: Test salary pay-in credited and auto-split evaluated
+        '403':
+          description: Blocked if user KYC is not verified
+
+  /api/v1/admin/transactions:
+    get:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      summary: Platform-wide transaction search & pagination
+      responses:
+        '200':
+          description: Platform transaction list
+
+  /api/v1/admin/test-runs:
+    get:
+      tags: [Admin]
+      security: [{ adminBearerAuth: [] }]
+      summary: Audit log of admin-triggered sandbox salary test runs
+      responses:
+        '200':
+          description: Test runs history

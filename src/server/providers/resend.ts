@@ -21,7 +21,45 @@ export class NotificationService {
     message: string;
     sendEmail?: boolean;
   }): Promise<void> {
-    const shouldSendEmail = input.sendEmail ?? true;
+    const MANDATORY_CATEGORIES = new Set([
+      'email_verification',
+      'password_reset',
+      'password_changed',
+      'kyc_submitted',
+      'kyc_verified',
+      'kyc_rejected',
+      'kyc_blocked_deposit',
+      'salary_received',
+    ]);
+
+    let prefAllowEmail = true;
+    if (!MANDATORY_CATEGORIES.has(input.category)) {
+      try {
+        const prefRes = await this.db.query<{
+          notification_preferences: Record<string, boolean> | null;
+        }>(`SELECT notification_preferences FROM users WHERE id = $1`, [input.userId]);
+        const prefs = prefRes.rows[0]?.notification_preferences;
+        if (prefs) {
+          if (input.category === 'split_completed') {
+            prefAllowEmail = prefs.monthlySplitSummaryEmail !== false;
+          } else if (
+            input.category === 'upcoming_salary_reminder' ||
+            input.category === 'missed_payday_notice'
+          ) {
+            prefAllowEmail = prefs.upcomingSalaryAlerts !== false;
+          } else if (
+            input.category === 'transfer_failed' ||
+            input.category === 'split_partially_completed'
+          ) {
+            prefAllowEmail = prefs.allocationFailureAlerts !== false;
+          }
+        }
+      } catch {
+        prefAllowEmail = true;
+      }
+    }
+
+    const shouldSendEmail = (input.sendEmail ?? true) && prefAllowEmail;
     let emailStatus: 'not_requested' | 'pending' | 'sent' | 'failed' | 'skipped_no_key' = 'not_requested';
     let emailProviderId = '';
     let emailError = '';

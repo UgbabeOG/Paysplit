@@ -86,6 +86,14 @@ class PGliteDatabase implements Database {
   constructor(dataDir?: string) {
     if (dataDir && dataDir !== 'memory://') {
       fs.mkdirSync(dataDir, { recursive: true });
+      const pidFile = path.join(dataDir, 'postmaster.pid');
+      if (fs.existsSync(pidFile)) {
+        try {
+          fs.unlinkSync(pidFile);
+        } catch {
+          // ignore stale lock cleanup errors
+        }
+      }
       this.db = new PGlite(dataDir);
     } else {
       this.db = new PGlite();
