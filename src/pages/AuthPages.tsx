@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { alertErrorSmCls, alertSuccessCls, btnNavySmCls, btnPrimaryCls, btnPrimarySmCls, fieldBaseCls, fieldCls, labelCls } from '../components/ui.ts';
 import { Link, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -8,6 +9,7 @@ import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { nairaStringToKobo } from '../lib/format.ts';
 import { ThemeToggle } from '../components/ThemeToggle.tsx';
+import { Check, Split } from 'lucide-react';
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid email address'),
@@ -23,6 +25,83 @@ const registerSchema = z.object({
   password: z.string().min(8, 'Password must be at least 8 characters'),
 });
 
+function AuthBrandLink({ dark = false }: { dark?: boolean }) {
+  return (
+    <Link to="/" className="flex items-center gap-2.5" aria-label="PaySplit home">
+      <span
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-solid text-on-brand"
+        aria-hidden="true"
+      >
+        <Split className="h-4 w-4" />
+      </span>
+      <span className={`font-display text-xl font-bold tracking-tight ${dark ? 'text-white' : 'text-ink'}`}>
+        PaySplit
+      </span>
+    </Link>
+  );
+}
+
+/**
+ * Split-screen auth layout from the design mockups: deep-navy brand panel on
+ * large screens, centred form card on the pale app background otherwise.
+ */
+function AuthShell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
+  return (
+    <div className="min-h-screen bg-app text-ink lg:grid lg:grid-cols-2">
+      <aside
+        className="relative hidden overflow-hidden bg-hero p-10 text-white lg:flex lg:flex-col lg:justify-between"
+        aria-label="About PaySplit"
+      >
+        <div
+          className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 rounded-full bg-brand/20 blur-3xl"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute -bottom-32 -left-24 h-80 w-80 rounded-full bg-brand-strong/20 blur-3xl"
+          aria-hidden="true"
+        />
+        <div className="relative">
+          <AuthBrandLink dark />
+        </div>
+        <div className="relative max-w-lg">
+          <h2 className="text-4xl font-bold leading-[1.15] [text-wrap:balance]">
+            We automate salary partitions that ignite <span className="text-brand-400">financial clarity.</span>
+          </h2>
+          <p className="mt-4 text-base leading-relaxed text-white/80">
+            One salary credit, split deterministically across savings, family, and bills — all recorded in an
+            immutable double-entry ledger.
+          </p>
+          <ul className="mt-8 space-y-3 text-sm text-white/85">
+            {[
+              'Dedicated NUBAN collection account for every salary',
+              'Integer-kobo allocations with zero unrecorded balance',
+              'NIN, BVN and liveness checks before any payout',
+            ].map((item) => (
+              <li key={item} className="flex items-start gap-2.5">
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand-300" aria-hidden="true" />
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="relative text-xs text-white/60">Sandbox &amp; test mode — no real funds are moved.</p>
+      </aside>
+
+      <main className="flex items-center justify-center p-4 sm:p-6">
+        <div
+          className={`w-full ${wide ? 'max-w-xl' : 'max-w-md'} rounded-xl border border-line bg-surface p-6 shadow-sm sm:p-8`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <AuthBrandLink />
+            <ThemeToggle compact />
+          </div>
+          {children}
+        </div>
+      </main>
+    </div>
+  );
+}
+
 export function LoginPage() {
   const { config, loginLocal } = usePaySplitAuth();
   const navigate = useNavigate();
@@ -34,9 +113,9 @@ export function LoginPage() {
 
   if (config?.authMode === 'clerk') {
     return (
-      <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col items-center justify-center p-6">
+      <div className="min-h-screen bg-app text-ink flex flex-col items-center justify-center p-6">
         <div className="mb-6 flex items-center gap-4">
-          <Link to="/" className="text-2xl font-bold text-[#0F172A]">PaySplit</Link>
+          <AuthBrandLink />
           <ThemeToggle compact />
         </div>
         <SignIn routing="path" path="/login" fallbackRedirectUrl="/dashboard" />
@@ -55,28 +134,21 @@ export function LoginPage() {
   });
 
   return (
-    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
-      <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8">
-        <div className="flex items-center justify-between gap-2">
-          <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
-            PaySplit
-          </Link>
-          <ThemeToggle compact />
-        </div>
-        <h1 className="mt-4 text-2xl font-bold text-slate-900">Sign in to your account</h1>
-        <p className="mt-1 text-sm text-slate-600">
+    <AuthShell>
+        <h1 className="mt-4 text-2xl font-bold text-ink">Sign in to your account</h1>
+        <p className="mt-1 text-sm text-ink-2">
           Access your salary collection account, allocation rules, and ledger history.
         </p>
 
         {serverError && (
-          <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-[#DC2626]" role="alert">
+          <div className={`mt-4 ${alertErrorSmCls}`} role="alert">
             {serverError}
           </div>
         )}
 
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
           <div>
-            <label htmlFor="login-email" className="block text-sm font-medium text-slate-700">
+            <label htmlFor="login-email" className={labelCls}>
               Email address
             </label>
             <input
@@ -84,16 +156,16 @@ export function LoginPage() {
               type="email"
               autoComplete="email"
               {...form.register('email')}
-              className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+              className={fieldCls}
               placeholder="ada@example.com"
             />
             {form.formState.errors.email && (
-              <p className="mt-1 text-xs text-[#DC2626]">{form.formState.errors.email.message}</p>
+              <p className="mt-1 text-xs text-danger-text">{form.formState.errors.email.message}</p>
             )}
           </div>
 
           <div>
-            <label htmlFor="login-password" className="block text-sm font-medium text-slate-700">
+            <label htmlFor="login-password" className={labelCls}>
               Password
             </label>
             <input
@@ -101,13 +173,13 @@ export function LoginPage() {
               type="password"
               autoComplete="current-password"
               {...form.register('password')}
-              className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+              className={fieldCls}
             />
             {form.formState.errors.password && (
-              <p className="mt-1 text-xs text-[#DC2626]">{form.formState.errors.password.message}</p>
+              <p className="mt-1 text-xs text-danger-text">{form.formState.errors.password.message}</p>
             )}
             <div className="mt-1.5 text-right">
-              <Link to="/forgot-password" className="text-xs font-medium text-[#0D7A5F] hover:underline">
+              <Link to="/forgot-password" className="text-xs font-medium text-brand-text hover:underline">
                 Forgot password?
               </Link>
             </div>
@@ -116,20 +188,19 @@ export function LoginPage() {
           <button
             type="submit"
             disabled={form.formState.isSubmitting}
-            className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg transition-colors"
+            className={`${btnPrimaryCls} w-full`}
           >
             {form.formState.isSubmitting ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
 
-        <p className="mt-6 text-sm text-slate-600 text-center">
+        <p className="mt-6 text-sm text-ink-2 text-center">
           New to PaySplit?{' '}
-          <Link to="/register" className="font-medium text-[#0D7A5F] hover:underline">
+          <Link to="/register" className="font-medium text-brand-text hover:underline">
             Create an account
           </Link>
         </p>
-      </div>
-    </div>
+    </AuthShell>
   );
 }
 
@@ -145,9 +216,9 @@ export function RegisterPage() {
 
   if (config?.authMode === 'clerk') {
     return (
-      <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col items-center justify-center p-6">
+      <div className="min-h-screen bg-app text-ink flex flex-col items-center justify-center p-6">
         <div className="mb-6 flex items-center gap-4">
-          <Link to="/" className="text-2xl font-bold text-[#0F172A]">PaySplit</Link>
+          <AuthBrandLink />
           <ThemeToggle compact />
         </div>
         <SignUp routing="path" path="/register" fallbackRedirectUrl="/onboarding" />
@@ -166,21 +237,14 @@ export function RegisterPage() {
   });
 
   return (
-    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
-      <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8">
-        <div className="flex items-center justify-between gap-2">
-          <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
-            PaySplit
-          </Link>
-          <ThemeToggle compact />
-        </div>
-        <h1 className="mt-4 text-2xl font-bold text-slate-900">Create your PaySplit account</h1>
-        <p className="mt-1 text-sm text-slate-600">
+    <AuthShell>
+        <h1 className="mt-4 text-2xl font-bold text-ink">Create your PaySplit account</h1>
+        <p className="mt-1 text-sm text-ink-2">
           Set up your collection account and automated salary rules in minutes.
         </p>
 
         {serverError && (
-          <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-[#DC2626]" role="alert">
+          <div className={`mt-4 ${alertErrorSmCls}`} role="alert">
             {serverError}
           </div>
         )}
@@ -188,59 +252,62 @@ export function RegisterPage() {
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="reg-first" className="block text-sm font-medium text-slate-700">
+              <label htmlFor="reg-first" className={labelCls}>
                 First name
               </label>
               <input
                 id="reg-first"
                 type="text"
+                autoComplete="given-name"
                 {...form.register('firstName')}
-                className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                className={fieldCls}
               />
               {form.formState.errors.firstName && (
-                <p className="mt-1 text-xs text-[#DC2626]">{form.formState.errors.firstName.message}</p>
+                <p className="mt-1 text-xs text-danger-text">{form.formState.errors.firstName.message}</p>
               )}
             </div>
             <div>
-              <label htmlFor="reg-last" className="block text-sm font-medium text-slate-700">
+              <label htmlFor="reg-last" className={labelCls}>
                 Last name
               </label>
               <input
                 id="reg-last"
                 type="text"
+                autoComplete="family-name"
                 {...form.register('lastName')}
-                className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                className={fieldCls}
               />
               {form.formState.errors.lastName && (
-                <p className="mt-1 text-xs text-[#DC2626]">{form.formState.errors.lastName.message}</p>
+                <p className="mt-1 text-xs text-danger-text">{form.formState.errors.lastName.message}</p>
               )}
             </div>
           </div>
 
           <div>
-            <label htmlFor="reg-email" className="block text-sm font-medium text-slate-700">
+            <label htmlFor="reg-email" className={labelCls}>
               Email address
             </label>
             <input
               id="reg-email"
               type="email"
+              autoComplete="email"
               {...form.register('email')}
-              className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+              className={fieldCls}
             />
             {form.formState.errors.email && (
-              <p className="mt-1 text-xs text-[#DC2626]">{form.formState.errors.email.message}</p>
+              <p className="mt-1 text-xs text-danger-text">{form.formState.errors.email.message}</p>
             )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label htmlFor="reg-country" className="block text-sm font-medium text-slate-700">
+              <label htmlFor="reg-country" className={labelCls}>
                 Country
               </label>
               <select
                 id="reg-country"
                 {...form.register('country')}
-                className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                className={fieldCls}
               >
                 <option value="NG">Nigeria (NG)</option>
                 <option value="GH">Ghana (GH)</option>
@@ -252,54 +319,55 @@ export function RegisterPage() {
               </select>
             </div>
             <div>
-              <label htmlFor="reg-phone" className="block text-sm font-medium text-slate-700">
+              <label htmlFor="reg-phone" className={labelCls}>
                 Phone number
               </label>
               <input
                 id="reg-phone"
                 type="tel"
+                autoComplete="tel"
                 placeholder="+2348012345678"
                 {...form.register('phone')}
-                className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                className={fieldCls}
               />
               {form.formState.errors.phone && (
-                <p className="mt-1 text-xs text-[#DC2626]">{form.formState.errors.phone.message}</p>
+                <p className="mt-1 text-xs text-danger-text">{form.formState.errors.phone.message}</p>
               )}
             </div>
           </div>
 
           <div>
-            <label htmlFor="reg-password" className="block text-sm font-medium text-slate-700">
+            <label htmlFor="reg-password" className={labelCls}>
               Password (minimum 8 characters)
             </label>
             <input
               id="reg-password"
               type="password"
+              autoComplete="new-password"
               {...form.register('password')}
-              className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+              className={fieldCls}
             />
             {form.formState.errors.password && (
-              <p className="mt-1 text-xs text-[#DC2626]">{form.formState.errors.password.message}</p>
+              <p className="mt-1 text-xs text-danger-text">{form.formState.errors.password.message}</p>
             )}
           </div>
 
           <button
             type="submit"
             disabled={form.formState.isSubmitting}
-            className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg transition-colors"
+            className={`${btnPrimaryCls} w-full`}
           >
             {form.formState.isSubmitting ? 'Creating account...' : 'Create Account'}
           </button>
         </form>
 
-        <p className="mt-6 text-sm text-slate-600 text-center">
+        <p className="mt-6 text-sm text-ink-2 text-center">
           Already have an account?{' '}
-          <Link to="/login" className="font-medium text-[#0D7A5F] hover:underline">
+          <Link to="/login" className="font-medium text-brand-text hover:underline">
             Sign in
           </Link>
         </p>
-      </div>
-    </div>
+    </AuthShell>
   );
 }
 
@@ -399,46 +467,43 @@ export function OnboardingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
-      <div className="max-w-xl w-full bg-white border border-slate-200 rounded-xl p-8">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-xs font-medium text-[#0D7A5F]">Step 1 of 3 · Account Setup</div>
-          <ThemeToggle compact />
-        </div>
-        <h1 className="mt-2 text-2xl font-bold text-slate-900">Verify email & configure salary schedule</h1>
-        <p className="mt-1 text-sm text-slate-600">
+    <AuthShell wide>
+        <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-brand-text">Step 1 of 3 · Account Setup</p>
+        <h1 className="mt-2 text-2xl font-bold text-ink">Verify email & configure salary schedule</h1>
+        <p className="mt-1 text-sm text-ink-2">
           Confirm your email address and tell PaySplit your expected payday so we can project upcoming cycles.
         </p>
 
         {!emailVerified && (
-          <div className="mt-5 p-4 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-3">
+          <div className="mt-5 p-4 rounded-lg bg-app border border-line space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-900">Email Verification (6-digit code)</span>
+              <span className="text-xs font-semibold text-ink">Email Verification (6-digit code)</span>
               <button
                 type="button"
                 onClick={handleResendCode}
-                className="text-xs font-medium text-[#0D7A5F] hover:underline"
+                className="text-xs font-medium text-brand-text hover:underline"
               >
                 Resend Code
               </button>
             </div>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-ink-3">
               Enter the 6-digit code sent to {user?.email}. In sandbox mode without email keys, open Notifications after onboarding to view the code.
             </p>
             <div className="flex gap-2">
               <input
                 type="text"
+                aria-label="6-digit verification code"
                 inputMode="numeric"
                 maxLength={6}
                 value={verifyCode}
                 onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, ''))}
                 placeholder="123456"
-                className="w-36 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                className={`${fieldBaseCls} w-36 font-mono`}
               />
               <button
                 type="button"
                 onClick={handleVerifyEmail}
-                className="px-4 py-2 text-xs font-semibold text-white bg-[#0F172A] rounded-lg"
+                className={btnNavySmCls}
               >
                 Verify Email
               </button>
@@ -447,25 +512,25 @@ export function OnboardingPage() {
         )}
 
         {verifyMsg && (
-          <div className="mt-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+          <div className={`mt-4 ${alertSuccessCls}`}>
             {verifyMsg}
           </div>
         )}
 
         {error && (
-          <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-[#DC2626]" role="alert">
+          <div className={`mt-4 ${alertErrorSmCls}`} role="alert">
             {error}
           </div>
         )}
 
         {dvaStatus && (
-          <div className="mt-4 p-4 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
+          <div className="mt-4 p-4 rounded-lg bg-warning-soft border border-warning-line text-sm text-warning-text">
             <p className="font-medium">Salary profile saved</p>
             <p className="mt-1">{dvaStatus} You can still configure beneficiaries, rules, and review KYC while configuring provider keys.</p>
             <button
               type="button"
               onClick={() => navigate('/kyc')}
-              className="mt-3 px-4 py-2 text-xs font-semibold text-white bg-[#0D7A5F] rounded-lg"
+              className={`${btnPrimarySmCls} mt-3`}
             >
               Continue to KYC Verification
             </button>
@@ -474,7 +539,7 @@ export function OnboardingPage() {
 
         <form onSubmit={handleCompleteOnboarding} className="mt-6 space-y-4">
           <div>
-            <label htmlFor="onb-employer" className="block text-sm font-medium text-slate-700">
+            <label htmlFor="onb-employer" className={labelCls}>
               Employer name
             </label>
             <input
@@ -483,13 +548,13 @@ export function OnboardingPage() {
               value={employerName}
               onChange={(e) => setEmployerName(e.target.value)}
               placeholder="e.g. Talent Nation Technologies"
-              className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+              className={fieldCls}
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="onb-salary" className="block text-sm font-medium text-slate-700">
+              <label htmlFor="onb-salary" className={labelCls}>
                 Expected monthly salary (₦)
               </label>
               <input
@@ -497,12 +562,12 @@ export function OnboardingPage() {
                 type="text"
                 value={expectedSalary}
                 onChange={(e) => setExpectedSalary(e.target.value)}
-                className="mt-1 w-full px-3 py-2.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                className={`${fieldCls} font-mono tabular-nums`}
               />
             </div>
 
             <div>
-              <label htmlFor="onb-payday" className="block text-sm font-medium text-slate-700">
+              <label htmlFor="onb-payday" className={labelCls}>
                 Monthly pay day (1–31)
               </label>
               <input
@@ -512,26 +577,25 @@ export function OnboardingPage() {
                 max={31}
                 value={payDay}
                 onChange={(e) => setPayDay(e.target.value)}
-                className="mt-1 w-full px-3 py-2.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                className={`${fieldCls} font-mono tabular-nums`}
               />
             </div>
           </div>
 
           <div className="pt-2 flex items-center justify-between gap-4">
-            <Link to="/dashboard" className="text-sm text-slate-500 hover:text-slate-900">
+            <Link to="/dashboard" className="text-sm text-ink-3 hover:text-ink">
               Skip to Dashboard
             </Link>
             <button
               type="submit"
               disabled={saving}
-              className="px-6 py-2.5 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg transition-colors"
+              className={btnPrimaryCls}
             >
               {saving ? 'Saving...' : 'Save & Continue'}
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </AuthShell>
   );
 }
 
@@ -563,30 +627,23 @@ export function ForgotPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
-      <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8">
-        <div className="flex items-center justify-between gap-2">
-          <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
-            PaySplit
-          </Link>
-          <ThemeToggle compact />
-        </div>
-        <h1 className="mt-4 text-2xl font-bold text-slate-900">Reset your password</h1>
-        <p className="mt-1 text-sm text-slate-600">
+    <AuthShell>
+        <h1 className="mt-4 text-2xl font-bold text-ink">Reset your password</h1>
+        <p className="mt-1 text-sm text-ink-2">
           Enter your account email address to receive a single-use password reset code.
         </p>
 
         {error && (
-          <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-[#DC2626]" role="alert">
+          <div className={`mt-4 ${alertErrorSmCls}`} role="alert">
             {error}
           </div>
         )}
 
         {result && (
-          <div className="mt-4 p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-900 space-y-2">
+          <div className="mt-4 p-4 rounded-lg bg-success-soft border border-success-line text-sm text-success-text space-y-2">
             <p>{result.message}</p>
             {result.sandboxResetToken && (
-              <div className="text-xs font-mono bg-white p-2 rounded border border-emerald-200 break-all">
+              <div className="text-xs font-mono bg-surface p-2 rounded border border-success-line break-all">
                 Sandbox Reset Code: {result.sandboxResetToken}
               </div>
             )}
@@ -594,7 +651,7 @@ export function ForgotPasswordPage() {
               to={`/reset-password?email=${encodeURIComponent(email.trim())}${
                 result.sandboxResetToken ? `&token=${encodeURIComponent(result.sandboxResetToken)}` : ''
               }`}
-              className="inline-block text-xs font-semibold text-[#0D7A5F] hover:underline"
+              className="inline-block text-xs font-semibold text-brand-text hover:underline"
             >
               Continue to Set New Password →
             </Link>
@@ -603,7 +660,7 @@ export function ForgotPasswordPage() {
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
-            <label htmlFor="fp-email" className="block text-sm font-medium text-slate-700">
+            <label htmlFor="fp-email" className={labelCls}>
               Email address
             </label>
             <input
@@ -613,26 +670,25 @@ export function ForgotPasswordPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="ada@example.com"
-              className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+              className={fieldCls}
             />
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg"
+            className={`${btnPrimaryCls} w-full`}
           >
             {submitting ? 'Sending...' : 'Request Reset Code'}
           </button>
         </form>
 
-        <p className="mt-6 text-sm text-slate-600 text-center">
+        <p className="mt-6 text-sm text-ink-2 text-center">
           Remembered your password?{' '}
-          <Link to="/login" className="font-medium text-[#0D7A5F] hover:underline">
+          <Link to="/login" className="font-medium text-brand-text hover:underline">
             Back to Sign in
           </Link>
         </p>
-      </div>
-    </div>
+    </AuthShell>
   );
 }
 
@@ -667,69 +723,62 @@ export function ResetPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex items-center justify-center p-6">
-      <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8">
-        <div className="flex items-center justify-between gap-2">
-          <Link to="/" className="text-xl font-bold tracking-tight text-[#0F172A]">
-            PaySplit
-          </Link>
-          <ThemeToggle compact />
-        </div>
-        <h1 className="mt-4 text-2xl font-bold text-slate-900">Set new password</h1>
-        <p className="mt-1 text-sm text-slate-600">
+    <AuthShell>
+        <h1 className="mt-4 text-2xl font-bold text-ink">Set new password</h1>
+        <p className="mt-1 text-sm text-ink-2">
           Enter your email, reset code, and a new password (minimum 8 characters).
         </p>
 
         {error && (
-          <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-[#DC2626]" role="alert">
+          <div className={`mt-4 ${alertErrorSmCls}`} role="alert">
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
-            <label htmlFor="rp-email" className="block text-sm font-medium text-slate-700">Email address</label>
+            <label htmlFor="rp-email" className={labelCls}>Email address</label>
             <input
               id="rp-email"
               type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg"
+              className={fieldCls}
             />
           </div>
           <div>
-            <label htmlFor="rp-token" className="block text-sm font-medium text-slate-700">Reset Code</label>
+            <label htmlFor="rp-token" className={labelCls}>Reset Code</label>
             <input
               id="rp-token"
               type="text"
               required
               value={resetToken}
               onChange={(e) => setResetToken(e.target.value)}
-              className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg"
+              className={`${fieldCls} font-mono`}
             />
           </div>
           <div>
-            <label htmlFor="rp-pass" className="block text-sm font-medium text-slate-700">New Password</label>
+            <label htmlFor="rp-pass" className={labelCls}>New Password</label>
             <input
               id="rp-pass"
               type="password"
+              autoComplete="new-password"
               required
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg"
+              className={fieldCls}
             />
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg"
+            className={`${btnPrimaryCls} w-full`}
           >
             {submitting ? 'Updating Password...' : 'Update Password'}
           </button>
         </form>
-      </div>
-    </div>
+    </AuthShell>
   );
 }
 

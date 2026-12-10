@@ -43,7 +43,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isLoading, isAuthenticated } = usePaySplitAuth();
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-app)] text-sm text-[var(--text-muted)]">
+      <div className="min-h-screen flex items-center justify-center bg-app text-sm text-ink-3">
         Verifying session...
       </div>
     );

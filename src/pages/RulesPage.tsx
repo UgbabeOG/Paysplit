@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { alertErrorCls, alertWarningCls, cardCls, fieldCls, fieldSmCls, labelCls } from '../components/ui.ts';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
@@ -54,7 +55,8 @@ interface PreviewResult {
   skippedItems: PreviewItem[];
 }
 
-const CHART_COLORS = ['#0D7A5F', '#0F172A', '#0284C7', '#D97706', '#475569', '#16A34A'];
+// Categorical split-preview palette sampled from the design mockups (brand blue, indigo, teal, amber, violet, coral).
+const CHART_COLORS = ['#55A4EE', '#1D3B8E', '#2BB3B1', '#E9A23B', '#7C4DDB', '#E95C3A'];
 
 export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) {
   const { getAccessToken } = usePaySplitAuth();
@@ -386,21 +388,21 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
     >
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {!focusPreview && (
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 self-start">
-            <h2 className="text-base font-semibold text-slate-900">Create Allocation Rule</h2>
-            <p className="mt-1 text-xs text-slate-500">
+          <div className="lg:col-span-5 bg-surface border border-line rounded-xl p-6 self-start">
+            <h2 className="text-base font-semibold text-ink">Create Allocation Rule</h2>
+            <p className="mt-1 text-xs text-ink-3">
               Maximum of one split rule per beneficiary or internal wallet. Rules execute by priority order (1 = highest, max 10).
             </p>
 
             {error && (
-              <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC2626]" role="alert">
+              <div className={`mt-4 ${alertErrorCls}`} role="alert">
                 {error}
               </div>
             )}
 
             <form onSubmit={handleCreateRule} className="mt-5 space-y-4">
               <div>
-                <label htmlFor="rule-name" className="block text-sm font-medium text-slate-700">
+                <label htmlFor="rule-name" className={labelCls}>
                   Rule Name
                 </label>
                 <input
@@ -409,19 +411,19 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Mother Monthly Support"
-                  className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                  className={fieldCls}
                 />
               </div>
 
               <div>
-                <label htmlFor="rule-dest" className="block text-sm font-medium text-slate-700">
+                <label htmlFor="rule-dest" className={labelCls}>
                   Destination Type
                 </label>
                 <select
                   id="rule-dest"
                   value={destinationType}
                   onChange={(e) => setDestinationType(e.target.value as 'beneficiary' | 'savings')}
-                  className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  className={fieldCls}
                 >
                   <option value="beneficiary">Beneficiary Bank Account</option>
                   <option value="savings">PaySplit Internal Wallet</option>
@@ -430,14 +432,14 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
 
               {destinationType === 'beneficiary' ? (
                 <div>
-                  <label htmlFor="rule-ben" className="block text-sm font-medium text-slate-700">
+                  <label htmlFor="rule-ben" className={labelCls}>
                     Beneficiary
                   </label>
                   <select
                     id="rule-ben"
                     value={beneficiaryId}
                     onChange={(e) => setBeneficiaryId(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    className={fieldCls}
                   >
                     {(benQuery.data?.beneficiaries ?? []).length === 0 ? (
                       <option value="">No beneficiaries added yet</option>
@@ -455,14 +457,14 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                 </div>
               ) : (
                 <div>
-                  <label htmlFor="rule-wallet" className="block text-sm font-medium text-slate-700">
+                  <label htmlFor="rule-wallet" className={labelCls}>
                     Internal Wallet
                   </label>
                   <select
                     id="rule-wallet"
                     value={savingsWalletId}
                     onChange={(e) => setSavingsWalletId(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    className={fieldCls}
                   >
                     {(walletsQuery.data?.wallets ?? []).length === 0 ? (
                       <option value="">No wallets found</option>
@@ -481,14 +483,14 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
               )}
 
               {selectedDestinationHasRule && existingRuleForSelectedDestination && (
-                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-center justify-between gap-2">
+                <div className={`${alertWarningCls} flex items-center justify-between gap-2`}>
                   <span>
                     This destination already has a rule (&ldquo;{existingRuleForSelectedDestination.name}&rdquo;).
                   </span>
                   <button
                     type="button"
                     onClick={() => beginEditRule(existingRuleForSelectedDestination)}
-                    className="px-2.5 py-1 text-xs font-semibold text-white bg-[#0F172A] rounded-md whitespace-nowrap"
+                    className="px-2.5 py-1 text-xs font-semibold text-white bg-navy rounded-md whitespace-nowrap"
                   >
                     Edit Existing Rule
                   </button>
@@ -497,14 +499,14 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="rule-type" className="block text-sm font-medium text-slate-700">
+                  <label htmlFor="rule-type" className={labelCls}>
                     Rule Type
                   </label>
                   <select
                     id="rule-type"
                     value={ruleType}
                     onChange={(e) => setRuleType(e.target.value as 'fixed' | 'percentage')}
-                    className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    className={fieldCls}
                   >
                     <option value="fixed">Fixed Amount (₦)</option>
                     <option value="percentage">Percentage (%)</option>
@@ -512,7 +514,7 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                 </div>
 
                 <div>
-                  <label htmlFor="rule-val" className="block text-sm font-medium text-slate-700">
+                  <label htmlFor="rule-val" className={labelCls}>
                     {ruleType === 'fixed' ? 'Amount (₦)' : 'Percent (%)'}
                   </label>
                   <input
@@ -521,13 +523,13 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                     value={valueInput}
                     onChange={(e) => setValueInput(e.target.value)}
                     placeholder={ruleType === 'fixed' ? '100000' : '10'}
-                    className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
+                    className={`${fieldCls} font-mono tabular-nums`}
                   />
                 </div>
               </div>
 
               <div>
-                <label htmlFor="rule-prio" className="block text-sm font-medium text-slate-700">
+                <label htmlFor="rule-prio" className={labelCls}>
                   Execution Priority (1 = highest, 1–10)
                 </label>
                 <input
@@ -537,14 +539,14 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                   max={10}
                   value={priority}
                   onChange={(e) => setPriority(e.target.value)}
-                  className="mt-1 w-32 px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
+                  className="mt-1 w-32 px-3 py-2 text-sm font-mono tabular-nums border border-line-strong rounded-lg"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={submitting || selectedDestinationHasRule}
-                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-2"
+                className="w-full py-2.5 px-4 text-sm font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-2"
               >
                 <Plus className="w-4 h-4" />
                 {submitting ? 'Saving Rule...' : 'Save Rule'}
@@ -555,21 +557,21 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
 
         <div className={`${focusPreview ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-6`}>
           {!focusPreview && (
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
-              <h2 className="text-base font-semibold text-slate-900 mb-4">Configured Rules</h2>
+            <div className={cardCls}>
+              <h2 className="text-base font-semibold text-ink mb-4">Configured Rules</h2>
               {rulesQuery.isLoading && <LoadingRows count={3} />}
               {rulesQuery.data && rulesQuery.data.rules.length === 0 && (
-                <p className="text-sm text-slate-500 py-6 text-center">No allocation rules created yet.</p>
+                <p className="text-sm text-ink-3 py-6 text-center">No allocation rules created yet.</p>
               )}
               {rulesQuery.data && rulesQuery.data.rules.length > 0 && (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-line">
                   {rulesQuery.data.rules.map((r) => {
                     const isEditing = editingRuleId === r.id;
                     return (
                       <div key={r.id} className="py-3.5 space-y-3">
                         {isEditing ? (
-                          <form onSubmit={handleSaveEditRule} className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-3">
-                            <div className="text-xs font-semibold text-slate-700">
+                          <form onSubmit={handleSaveEditRule} className="p-4 rounded-xl bg-app border border-line space-y-3">
+                            <div className="text-xs font-semibold text-ink-2">
                               Editing Rule · {r.destinationLabel}
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -577,13 +579,13 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                                 type="text"
                                 value={editName}
                                 onChange={(e) => setEditName(e.target.value)}
-                                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                                className={fieldSmCls}
                                 aria-label="Edit rule name"
                               />
                               <select
                                 value={editRuleType}
                                 onChange={(e) => setEditRuleType(e.target.value as 'fixed' | 'percentage')}
-                                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                                className={fieldSmCls}
                                 aria-label="Edit rule type"
                               >
                                 <option value="fixed">Fixed Amount (₦)</option>
@@ -596,7 +598,7 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                                 value={editValueInput}
                                 onChange={(e) => setEditValueInput(e.target.value)}
                                 placeholder={editRuleType === 'fixed' ? 'Amount (₦)' : 'Percent (%)'}
-                                className="px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                                className={`${fieldSmCls} font-mono`}
                                 aria-label="Edit rule value"
                               />
                               <input
@@ -605,15 +607,15 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                                 max={10}
                                 value={editPriority}
                                 onChange={(e) => setEditPriority(e.target.value)}
-                                className="px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                                className={`${fieldSmCls} font-mono`}
                                 aria-label="Edit rule priority"
                               />
-                              <label className="flex items-center gap-2 text-xs text-slate-700">
+                              <label className="flex items-center gap-2 text-xs text-ink-2">
                                 <input
                                   type="checkbox"
                                   checked={editIsActive}
                                   onChange={(e) => setEditIsActive(e.target.checked)}
-                                  className="accent-[#0D7A5F]"
+                                  className="accent-brand"
                                 />
                                 Rule Enabled
                               </label>
@@ -622,14 +624,14 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                               <button
                                 type="submit"
                                 disabled={savingEdit}
-                                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0D7A5F] rounded-lg"
+                                className="px-3.5 py-1.5 text-xs font-semibold text-on-brand bg-brand-solid rounded-lg"
                               >
                                 {savingEdit ? 'Saving...' : 'Save Rule Changes'}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setEditingRuleId(null)}
-                                className="px-3 py-1.5 text-xs text-slate-600"
+                                className="px-3 py-1.5 text-xs text-ink-2"
                               >
                                 Cancel
                               </button>
@@ -639,16 +641,16 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="text-xs font-mono text-slate-500">P{r.priority}</span>
-                                <span className="text-sm font-semibold text-slate-900">{r.name}</span>
+                                <span className="text-xs font-mono text-ink-3">P{r.priority}</span>
+                                <span className="text-sm font-semibold text-ink">{r.name}</span>
                               </div>
-                              <div className="text-xs text-slate-500 mt-0.5">
+                              <div className="text-xs text-ink-3 mt-0.5">
                                 {r.destinationLabel} ·{' '}
                                 {r.ruleType === 'fixed' ? 'Fixed' : 'Percentage of gross'}
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
-                              <span className="text-sm font-mono tabular-nums font-semibold text-slate-900 mr-1">
+                              <span className="text-sm font-mono tabular-nums font-semibold text-ink mr-1">
                                 {r.ruleType === 'fixed'
                                   ? formatNgn(r.fixedAmountKobo ?? 0)
                                   : formatBpsAsPercent(r.percentageBps)}
@@ -656,7 +658,7 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                               <button
                                 type="button"
                                 onClick={() => beginEditRule(r)}
-                                className="p-1.5 text-slate-500 hover:text-slate-900 border border-slate-200 rounded-md"
+                                className="p-1.5 text-ink-3 hover:text-ink border border-line rounded-md"
                                 aria-label={`Edit ${r.name}`}
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -666,8 +668,8 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                                 onClick={() => void handleToggleRule(r)}
                                 className={`px-2.5 py-1 text-xs font-medium rounded-md border ${
                                   r.isActive
-                                    ? 'border-emerald-200 text-[#16A34A] bg-emerald-50'
-                                    : 'border-slate-200 text-slate-500 bg-slate-50'
+                                    ? 'border-success-line text-success-text bg-success-soft'
+                                    : 'border-line text-ink-3 bg-subtle'
                                 }`}
                               >
                                 {r.isActive ? 'Enabled' : 'Disabled'}
@@ -675,7 +677,7 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteRule(r.id)}
-                                className="p-1.5 text-slate-400 hover:text-[#DC2626]"
+                                className="p-1.5 text-ink-3 hover:text-danger-text"
                                 aria-label={`Delete ${r.name}`}
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -692,11 +694,11 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
           )}
 
           {/* Live Allocation Preview */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+          <div className={cardCls}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-line">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">Allocation Preview Simulator</h2>
-                <p className="text-xs text-slate-500">
+                <h2 className="text-base font-semibold text-ink">Allocation Preview Simulator</h2>
+                <p className="text-xs text-ink-3">
                   Evaluates rules in priority order. Unfundable rules are skipped and remainder stays in your salary account.
                 </p>
               </div>
@@ -705,13 +707,13 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                   type="text"
                   value={previewSalaryInput}
                   onChange={(e) => setPreviewSalaryInput(e.target.value)}
-                  className="w-36 px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
+                  className={`${fieldSmCls} w-36 font-mono tabular-nums`}
                   aria-label="Preview salary in NGN"
                 />
                 <button
                   type="button"
                   onClick={() => void runPreview()}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg whitespace-nowrap"
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-navy rounded-lg whitespace-nowrap"
                 >
                   Recalculate
                 </button>
@@ -721,7 +723,7 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
             {preview && (
               <div className="mt-5 space-y-5">
                 {!preview.isValid && (
-                  <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC2626] space-y-1">
+                  <div className={`${alertErrorCls} space-y-1`}>
                     {preview.validationErrors.map((err, i) => (
                       <div key={i}>{err}</div>
                     ))}
@@ -729,19 +731,19 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                 )}
 
                 {preview.skippedInsufficientFundsCount > 0 && (
-                  <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+                  <div className={`${alertWarningCls} space-y-2`}>
                     <div className="flex items-center gap-2 font-semibold">
-                      <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
+                      <AlertTriangle className="w-4 h-4 text-warning-text shrink-0" />
                       <span>
                         {preview.skippedInsufficientFundsCount} rule(s) skipped due to insufficient remaining salary
                       </span>
                     </div>
-                    <div className="divide-y divide-amber-200/60">
+                    <div className="divide-y divide-warning-line/60">
                       {preview.skippedItems.map((s) => (
                         <div key={s.ruleId} className="py-1.5 flex items-center justify-between gap-2">
                           <div>
                             <span className="font-medium">P{s.priority} · {s.ruleName}</span>
-                            {s.skipReason && <span className="block text-amber-800">{s.skipReason}</span>}
+                            {s.skipReason && <span className="block text-warning-text">{s.skipReason}</span>}
                           </div>
                           <span className="font-mono tabular-nums font-semibold">
                             {formatNgn(s.amountKobo)} (Skipped)
@@ -753,20 +755,20 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="p-3 bg-[#F8FAFC] rounded-lg border border-slate-200">
-                    <div className="text-xs text-slate-500">Incoming Salary</div>
+                  <div className="p-3 bg-app rounded-lg border border-line">
+                    <div className="text-xs text-ink-3">Incoming Salary</div>
                     <div className="mt-1 text-base font-bold font-mono tabular-nums">
                       {formatNgn(preview.grossSalaryKobo)}
                     </div>
                   </div>
-                  <div className="p-3 bg-[#F8FAFC] rounded-lg border border-slate-200">
-                    <div className="text-xs text-slate-500">Total Allocated</div>
-                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-[#0D7A5F]">
+                  <div className="p-3 bg-app rounded-lg border border-line">
+                    <div className="text-xs text-ink-3">Total Allocated</div>
+                    <div className="mt-1 text-base font-bold font-mono tabular-nums text-brand-text">
                       {formatNgn(preview.totalAllocatedKobo)}
                     </div>
                   </div>
-                  <div className="p-3 bg-[#F8FAFC] rounded-lg border border-slate-200">
-                    <div className="text-xs text-slate-500">Remaining Balance</div>
+                  <div className="p-3 bg-app rounded-lg border border-line">
+                    <div className="text-xs text-ink-3">Remaining Balance</div>
                     <div className="mt-1 text-base font-bold font-mono tabular-nums">
                       {formatNgn(preview.remainingBalanceKobo)}
                     </div>
@@ -787,19 +789,19 @@ export function RulesPage({ focusPreview = false }: { focusPreview?: boolean }) 
                         </PieChart>
                       </ResponsiveContainer>
                     </div>
-                    <div className="md:col-span-7 divide-y divide-slate-100 text-sm">
+                    <div className="md:col-span-7 divide-y divide-line text-sm">
                       {preview.items.map((item) => (
                         <div key={item.ruleId} className="py-2 flex justify-between gap-2">
                           <div>
-                            <div className="font-medium text-slate-900">P{item.priority} · {item.ruleName}</div>
-                            <div className="text-xs text-slate-500">{item.destinationLabel}</div>
+                            <div className="font-medium text-ink">P{item.priority} · {item.ruleName}</div>
+                            <div className="text-xs text-ink-3">{item.destinationLabel}</div>
                           </div>
-                          <div className="font-mono tabular-nums font-semibold text-slate-900">
+                          <div className="font-mono tabular-nums font-semibold text-ink">
                             {formatNgn(item.amountKobo)}
                           </div>
                         </div>
                       ))}
-                      <div className="py-2 flex justify-between gap-2 text-[#0D7A5F] font-medium">
+                      <div className="py-2 flex justify-between gap-2 text-brand-text font-medium">
                         <span>Retained Collection Balance</span>
                         <span className="font-mono tabular-nums">{formatNgn(preview.remainingBalanceKobo)}</span>
                       </div>

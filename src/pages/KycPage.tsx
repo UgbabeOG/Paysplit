@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { alertErrorCls, alertWarningCls, cardCls, fieldCls, labelCls } from '../components/ui.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Camera, CheckCircle2, ShieldAlert, RefreshCw } from 'lucide-react';
 import { AppShell, LoadingRows, StatusText } from '../components/AppShell.tsx';
@@ -214,7 +215,7 @@ export function KycPage() {
           <button
             type="button"
             onClick={handleRefreshDojah}
-            className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5"
+            className="px-3 py-2 text-xs font-medium text-ink-2 bg-surface border border-line hover:bg-hover rounded-lg inline-flex items-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Refresh Status
@@ -227,23 +228,23 @@ export function KycPage() {
       {data && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 space-y-6">
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
-              <div className="text-xs text-slate-500">Current Verification Status</div>
+            <div className={cardCls}>
+              <div className="text-xs text-ink-3">Current Verification Status</div>
               <div className="mt-2 flex items-center gap-2">
                 {data.status === 'verified' ? (
-                  <CheckCircle2 className="w-5 h-5 text-[#16A34A]" />
+                  <CheckCircle2 className="w-5 h-5 text-success-text" />
                 ) : (
-                  <ShieldAlert className="w-5 h-5 text-[#D97706]" />
+                  <ShieldAlert className="w-5 h-5 text-warning-text" />
                 )}
-                <span className="text-lg font-semibold text-slate-900">
+                <span className="text-lg font-semibold text-ink">
                   <StatusText status={data.status} />
                 </span>
               </div>
 
-              <div className="mt-5 space-y-3 text-sm border-t border-slate-100 pt-4">
+              <div className="mt-5 space-y-3 text-sm border-t border-line pt-4">
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Compliance Track</span>
-                  <span className="font-medium text-slate-900">
+                  <span className="text-ink-3">Compliance Track</span>
+                  <span className="font-medium text-ink">
                     {data.kycRegion === 'INTL'
                       ? `International (${data.country})`
                       : `Nigeria (${(data.ngIdType || 'both').toUpperCase()})`}
@@ -252,54 +253,54 @@ export function KycPage() {
                 {data.kycRegion === 'NG' ? (
                   <>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">NIN (Masked)</span>
-                      <span className="font-mono text-slate-900">{data.ninMasked || 'Not submitted'}</span>
+                      <span className="text-ink-3">NIN (Masked)</span>
+                      <span className="font-mono text-ink">{data.ninMasked || 'Not submitted'}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">BVN (Masked)</span>
-                      <span className="font-mono text-slate-900">{data.bvnMasked || 'Not submitted'}</span>
+                      <span className="text-ink-3">BVN (Masked)</span>
+                      <span className="font-mono text-ink">{data.bvnMasked || 'Not submitted'}</span>
                     </div>
                   </>
                 ) : (
                   <>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Document Type</span>
-                      <span className="capitalize text-slate-900">
+                      <span className="text-ink-3">Document Type</span>
+                      <span className="capitalize text-ink">
                         {data.documentType ? data.documentType.replace('_', ' ') : 'Not submitted'}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Document No.</span>
-                      <span className="font-mono text-slate-900">{data.documentMasked || 'Not submitted'}</span>
+                      <span className="text-ink-3">Document No.</span>
+                      <span className="font-mono text-ink">{data.documentMasked || 'Not submitted'}</span>
                     </div>
                   </>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Liveness Check</span>
+                  <span className="text-ink-3">Liveness Check</span>
                   <StatusText status={data.livenessStatus} />
                 </div>
                 {data.providerCode && (
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Provider Code</span>
-                    <span className="font-mono text-xs text-slate-800">{data.providerCode}</span>
+                    <span className="text-ink-3">Provider Code</span>
+                    <span className="font-mono text-xs text-ink">{data.providerCode}</span>
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Dojah Sandbox Key</span>
-                  <span className="text-xs font-medium text-slate-700">
+                  <span className="text-ink-3">Dojah Sandbox Key</span>
+                  <span className="text-xs font-medium text-ink-2">
                     {data.dojahConfigured ? 'Configured' : 'Awaiting keys (Admin review active)'}
                   </span>
                 </div>
                 {data.verifiedAt && (
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Verified At</span>
-                    <span className="text-xs text-slate-700">{formatDateTime(data.verifiedAt)}</span>
+                    <span className="text-ink-3">Verified At</span>
+                    <span className="text-xs text-ink-2">{formatDateTime(data.verifiedAt)}</span>
                   </div>
                 )}
               </div>
 
               {(data.status === 'reverification_required' || data.status === 'requires_review') && (
-                <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <div className={`mt-4 ${alertWarningCls}`}>
                   {data.status === 'reverification_required'
                     ? 'Re-verification is required before disbursements or wallet withdrawals can resume. Submit updated details and a live selfie on the right.'
                     : 'Additional action or manual review is required for your submission.'}
@@ -307,15 +308,15 @@ export function KycPage() {
               )}
 
               {data.rejectionReason && (
-                <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC2626]">
+                <div className={`mt-4 ${alertErrorCls}`}>
                   {data.rejectionReason}
                 </div>
               )}
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
-              <h2 className="text-sm font-semibold text-slate-900">Backend KYC Enforcement Policy</h2>
-              <ol className="mt-3 space-y-2.5 text-xs text-slate-600">
+            <div className={cardCls}>
+              <h2 className="text-sm font-semibold text-ink">Backend KYC Enforcement Policy</h2>
+              <ol className="mt-3 space-y-2.5 text-xs text-ink-2">
                 <li>1. Select Nigeria (11-digit NIN + BVN) or International (Passport / National ID).</li>
                 <li>2. Capture a live selfie via your camera for facial liveness verification.</li>
                 <li>3. Identity numbers are encrypted with AES-256-GCM at rest and masked in UI responses.</li>
@@ -324,20 +325,20 @@ export function KycPage() {
             </div>
           </div>
 
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6">
+          <div className="lg:col-span-7 bg-surface border border-line rounded-xl p-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">Submit Identity & Liveness Check</h2>
-                <p className="mt-1 text-xs text-slate-500">
+                <h2 className="text-base font-semibold text-ink">Submit Identity & Liveness Check</h2>
+                <p className="mt-1 text-xs text-ink-3">
                   Identity numbers are encrypted with AES-256-GCM at rest and never logged in plaintext.
                 </p>
               </div>
-              <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-[#F8FAFC]">
+              <div className="inline-flex rounded-lg border border-line p-0.5 bg-app">
                 <button
                   type="button"
                   onClick={() => setKycRegion('NG')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                    kycRegion === 'NG' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                    kycRegion === 'NG' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3'
                   }`}
                 >
                   Nigeria (NIN/BVN)
@@ -346,7 +347,7 @@ export function KycPage() {
                   type="button"
                   onClick={() => setKycRegion('INTL')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                    kycRegion === 'INTL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                    kycRegion === 'INTL' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3'
                   }`}
                 >
                   International ID
@@ -358,10 +359,10 @@ export function KycPage() {
               <div
                 className={`mt-4 p-3 rounded-lg border text-sm ${
                   feedback.type === 'success'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    ? 'bg-success-soft border-success-line text-success-text'
                     : feedback.type === 'warning'
-                      ? 'bg-amber-50 border-amber-200 text-amber-900'
-                      : 'bg-red-50 border-red-200 text-[#DC2626]'
+                      ? 'bg-warning-soft border-warning-line text-warning-text'
+                      : 'bg-danger-soft border-danger-line text-danger-text'
                 }`}
                 role="alert"
               >
@@ -373,10 +374,10 @@ export function KycPage() {
               {kycRegion === 'NG' ? (
                 <div className="space-y-4">
                   <div>
-                    <span className="block text-xs font-medium text-slate-700 mb-1.5">
+                    <span className="block text-xs font-medium text-ink-2 mb-1.5">
                       Nigerian ID Choice
                     </span>
-                    <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-[#F8FAFC]">
+                    <div className="inline-flex rounded-lg border border-line p-0.5 bg-app">
                       {(
                         [
                           { id: 'both', label: 'BVN + NIN' },
@@ -389,7 +390,7 @@ export function KycPage() {
                           type="button"
                           onClick={() => setNgIdType(opt.id)}
                           className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                            ngIdType === opt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                            ngIdType === opt.id ? 'bg-surface text-ink shadow-xs' : 'text-ink-3'
                           }`}
                         >
                           {opt.label}
@@ -400,7 +401,7 @@ export function KycPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {(ngIdType === 'nin' || ngIdType === 'both') && (
                       <div>
-                        <label htmlFor="kyc-nin" className="block text-sm font-medium text-slate-700">
+                        <label htmlFor="kyc-nin" className={labelCls}>
                           11-Digit NIN
                         </label>
                         <input
@@ -411,13 +412,13 @@ export function KycPage() {
                           value={nin}
                           onChange={(e) => setNin(e.target.value.replace(/\D/g, ''))}
                           placeholder="70123456789"
-                          className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                          className={`${fieldCls} font-mono`}
                         />
                       </div>
                     )}
                     {(ngIdType === 'bvn' || ngIdType === 'both') && (
                       <div>
-                        <label htmlFor="kyc-bvn" className="block text-sm font-medium text-slate-700">
+                        <label htmlFor="kyc-bvn" className={labelCls}>
                           11-Digit BVN
                         </label>
                         <input
@@ -428,7 +429,7 @@ export function KycPage() {
                           value={bvn}
                           onChange={(e) => setBvn(e.target.value.replace(/\D/g, ''))}
                           placeholder="22222222222"
-                          className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                          className={`${fieldCls} font-mono`}
                         />
                       </div>
                     )}
@@ -437,14 +438,14 @@ export function KycPage() {
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
-                    <label htmlFor="kyc-country" className="block text-sm font-medium text-slate-700">
+                    <label htmlFor="kyc-country" className={labelCls}>
                       Issuing Country
                     </label>
                     <select
                       id="kyc-country"
                       value={country}
                       onChange={(e) => setCountry(e.target.value)}
-                      className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
+                      className={fieldCls}
                     >
                       <option value="GH">Ghana (GH)</option>
                       <option value="KE">Kenya (KE)</option>
@@ -455,14 +456,14 @@ export function KycPage() {
                     </select>
                   </div>
                   <div>
-                    <label htmlFor="kyc-doctype" className="block text-sm font-medium text-slate-700">
+                    <label htmlFor="kyc-doctype" className={labelCls}>
                       Document Type
                     </label>
                     <select
                       id="kyc-doctype"
                       value={documentType}
                       onChange={(e) => setDocumentType(e.target.value as 'passport' | 'national_id' | 'drivers_license')}
-                      className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
+                      className={fieldCls}
                     >
                       <option value="passport">International Passport</option>
                       <option value="national_id">National ID Card</option>
@@ -470,7 +471,7 @@ export function KycPage() {
                     </select>
                   </div>
                   <div>
-                    <label htmlFor="kyc-docnum" className="block text-sm font-medium text-slate-700">
+                    <label htmlFor="kyc-docnum" className={labelCls}>
                       Document Number
                     </label>
                     <input
@@ -479,14 +480,14 @@ export function KycPage() {
                       value={documentNumber}
                       onChange={(e) => setDocumentNumber(e.target.value)}
                       placeholder="A12345678"
-                      className="mt-1 w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                      className={`${fieldCls} font-mono`}
                     />
                   </div>
                 </div>
               )}
 
               <div>
-                <label htmlFor="kyc-dob" className="block text-sm font-medium text-slate-700">
+                <label htmlFor="kyc-dob" className={labelCls}>
                   Date of Birth
                 </label>
                 <input
@@ -494,23 +495,23 @@ export function KycPage() {
                   type="date"
                   value={dob}
                   onChange={(e) => setDob(e.target.value)}
-                  className="mt-1 w-full sm:w-64 px-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                  className={`${fieldCls} sm:w-64`}
                 />
               </div>
 
               {/* Camera Liveness Capture */}
               <div className="pt-2">
-                <span className="block text-sm font-medium text-slate-700 mb-2">
+                <span className="block text-sm font-medium text-ink-2 mb-2">
                   Live Selfie Liveness Capture
                 </span>
 
                 {cameraError && (
-                  <div className="mb-3 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC2626]">
+                  <div className={`mb-3 ${alertErrorCls}`}>
                     {cameraError}
                   </div>
                 )}
 
-                <div className="border border-slate-200 rounded-xl p-4 bg-[#F8FAFC]">
+                <div className="border border-line rounded-xl p-4 bg-app">
                   {cameraActive ? (
                     <div className="space-y-3">
                       <video
@@ -518,12 +519,12 @@ export function KycPage() {
                         autoPlay
                         playsInline
                         muted
-                        className="w-full max-h-64 rounded-lg bg-slate-900 object-cover"
+                        className="w-full max-h-64 rounded-lg bg-navy object-cover"
                       />
                       <button
                         type="button"
                         onClick={captureSelfie}
-                        className="px-4 py-2 text-xs font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] rounded-lg"
+                        className="px-4 py-2 text-xs font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover rounded-lg"
                       >
                         Capture Selfie Photo
                       </button>
@@ -533,14 +534,14 @@ export function KycPage() {
                       <img
                         src={selfieDataUrl}
                         alt="Captured live selfie"
-                        className="w-24 h-24 rounded-lg object-cover border border-slate-200"
+                        className="w-24 h-24 rounded-lg object-cover border border-line"
                       />
                       <div>
-                        <p className="text-sm font-medium text-slate-900">Selfie captured</p>
+                        <p className="text-sm font-medium text-ink">Selfie captured</p>
                         <button
                           type="button"
                           onClick={startCamera}
-                          className="mt-2 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg"
+                          className="mt-2 px-3 py-1.5 text-xs font-medium text-ink-2 bg-surface border border-line rounded-lg"
                         >
                           Retake Photo
                         </button>
@@ -548,13 +549,13 @@ export function KycPage() {
                     </div>
                   ) : (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <p className="text-xs text-slate-600">
+                      <p className="text-xs text-ink-2">
                         Use your device camera to capture a live selfie for facial liveness verification.
                       </p>
                       <button
                         type="button"
                         onClick={startCamera}
-                        className="px-4 py-2 text-xs font-semibold text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-2 whitespace-nowrap"
+                        className="px-4 py-2 text-xs font-semibold text-ink bg-surface border border-line-strong hover:bg-hover rounded-lg inline-flex items-center gap-2 whitespace-nowrap"
                       >
                         <Camera className="w-4 h-4" />
                         Open Camera
@@ -568,7 +569,7 @@ export function KycPage() {
                 <button
                   type="submit"
                   disabled={submitting || data.status === 'verified'}
-                  className="px-6 py-2.5 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg transition-colors"
+                  className="px-6 py-2.5 text-sm font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg transition-colors"
                 >
                   {submitting
                     ? 'Submitting KYC...'

@@ -13,11 +13,11 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
       aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
       aria-pressed={isDark}
       title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 no-print"
+      className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink shrink-0 no-print"
     >
       {isDark ? (
         <>
-          <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+          <Sun className="w-3.5 h-3.5 text-warning-text" aria-hidden="true" />
           {!compact && <span>Light</span>}
         </>
       ) : (

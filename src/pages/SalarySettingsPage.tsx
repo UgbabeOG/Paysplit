@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { alertWarningCls, fieldBaseCls, fieldCls, labelCls } from '../components/ui.ts';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell, LoadingRows, StatusText } from '../components/AppShell.tsx';
@@ -164,10 +165,10 @@ export function SalarySettingsPage() {
         <div
           className={`mb-6 p-3.5 rounded-lg border text-sm ${
             feedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              ? 'bg-success-soft border-success-line text-success-text'
               : feedback.type === 'warning'
-                ? 'bg-amber-50 border-amber-200 text-amber-900'
-                : 'bg-red-50 border-red-200 text-[#DC2626]'
+                ? 'bg-warning-soft border-warning-line text-warning-text'
+                : 'bg-danger-soft border-danger-line text-danger-text'
           }`}
           role="alert"
         >
@@ -176,15 +177,15 @@ export function SalarySettingsPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6">
-          <h2 className="text-base font-semibold text-slate-900">Salary Schedule</h2>
-          <p className="mt-1 text-xs text-slate-500">
+        <div className="lg:col-span-6 bg-surface border border-line rounded-xl p-6">
+          <h2 className="text-base font-semibold text-ink">Salary Schedule</h2>
+          <p className="mt-1 text-xs text-ink-3">
             Configure expected pay dates and whether verified incoming credits split automatically.
           </p>
 
           <form onSubmit={handleSaveProfile} className="mt-5 space-y-4">
             <div>
-              <label htmlFor="sp-employer" className="block text-sm font-medium text-slate-700">
+              <label htmlFor="sp-employer" className={labelCls}>
                 Employer / Payroll Source
               </label>
               <input
@@ -192,13 +193,13 @@ export function SalarySettingsPage() {
                 type="text"
                 value={employerName}
                 onChange={(e) => setEmployerName(e.target.value)}
-                className="mt-1 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                className={fieldCls}
               />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label htmlFor="sp-amount" className="block text-sm font-medium text-slate-700">
+                <label htmlFor="sp-amount" className={labelCls}>
                   Expected Monthly Salary (₦)
                 </label>
                 <input
@@ -206,11 +207,11 @@ export function SalarySettingsPage() {
                   type="text"
                   value={salaryNaira}
                   onChange={(e) => setSalaryNaira(e.target.value)}
-                  className="mt-1 w-full px-3 py-2.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                  className={`${fieldCls} font-mono tabular-nums`}
                 />
               </div>
               <div>
-                <label htmlFor="sp-day" className="block text-sm font-medium text-slate-700">
+                <label htmlFor="sp-day" className={labelCls}>
                   Pay Day of Month
                 </label>
                 <input
@@ -220,7 +221,7 @@ export function SalarySettingsPage() {
                   max={31}
                   value={payDay}
                   onChange={(e) => setPayDay(e.target.value)}
-                  className="mt-1 w-full px-3 py-2.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                  className={`${fieldCls} font-mono tabular-nums`}
                 />
               </div>
             </div>
@@ -230,15 +231,15 @@ export function SalarySettingsPage() {
                 type="checkbox"
                 checked={autoSplitEnabled}
                 onChange={(e) => setAutoSplitEnabled(e.target.checked)}
-                className="w-4 h-4 accent-[#0D7A5F]"
+                className="w-4 h-4 accent-brand"
               />
-              <span className="text-sm text-slate-700">
+              <span className="text-sm text-ink-2">
                 Automatically split incoming salary credits when KYC is verified
               </span>
             </label>
 
             {profileQuery.data?.nextExpectedDate && (
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-ink-3">
                 Next projected pay date: {formatDateOnly(profileQuery.data.nextExpectedDate)}. Expected dates are for planning only and never trigger splits — only confirmed salary credits arriving at your collection account trigger execution.
               </div>
             )}
@@ -246,18 +247,18 @@ export function SalarySettingsPage() {
             <button
               type="submit"
               disabled={saving}
-              className="px-5 py-2.5 text-sm font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg"
+              className="px-5 py-2.5 text-sm font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg"
             >
               {saving ? 'Saving...' : 'Save Salary Settings'}
             </button>
           </form>
         </div>
 
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+        <div className="lg:col-span-6 bg-surface border border-line rounded-xl p-6 space-y-6">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-slate-900">Dedicated Salary Collection Account</h2>
-              <span className="text-xs text-slate-500">
+              <h2 className="text-base font-semibold text-ink">Dedicated Salary Collection Account</h2>
+              <span className="text-xs text-ink-3">
                 {collectionQuery.data?.providerConfigured
                   ? 'Paystack Key Active'
                   : 'Awaiting PAYSTACK_SECRET_KEY'}
@@ -266,28 +267,28 @@ export function SalarySettingsPage() {
 
             {collectionQuery.data?.collectionAccount ? (
               <div className="mt-4 space-y-3">
-                <div className="p-4 bg-[#F8FAFC] border border-slate-200 rounded-lg space-y-2">
+                <div className="p-4 bg-app border border-line rounded-lg space-y-2">
                   <div className="flex justify-between text-sm">
-                    <span className="text-slate-500">Bank</span>
-                    <span className="font-medium text-slate-900">{collectionQuery.data.collectionAccount.bankName}</span>
+                    <span className="text-ink-3">Bank</span>
+                    <span className="font-medium text-ink">{collectionQuery.data.collectionAccount.bankName}</span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className="text-slate-500">NUBAN Account</span>
-                    <span className="font-mono font-bold text-slate-900">
+                    <span className="text-ink-3">NUBAN Account</span>
+                    <span className="font-mono font-bold text-ink">
                       {collectionQuery.data.collectionAccount.accountNumber}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className="text-slate-500">Account Name</span>
-                    <span className="text-slate-900">{collectionQuery.data.collectionAccount.accountName}</span>
+                    <span className="text-ink-3">Account Name</span>
+                    <span className="text-ink">{collectionQuery.data.collectionAccount.accountName}</span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className="text-slate-500">Status</span>
+                    <span className="text-ink-3">Status</span>
                     <StatusText status={collectionQuery.data.collectionAccount.status} />
                   </div>
                 </div>
-                <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <p className="text-xs text-emerald-900">
+                <div className="p-3.5 rounded-lg border border-success-line bg-success-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs text-success-text">
                     Share these virtual account details with your employer payroll team so salary deposits route directly to PaySplit.
                   </p>
                   <button
@@ -300,7 +301,7 @@ export function SalarySettingsPage() {
                       );
                       setFeedback({ type: 'success', text: 'Employer payroll account details copied to clipboard.' });
                     }}
-                    className="px-3 py-1.5 text-xs font-semibold text-[#0D7A5F] bg-white border border-emerald-300 rounded-lg whitespace-nowrap hover:bg-emerald-50"
+                    className="px-3 py-1.5 text-xs font-semibold text-brand-text bg-surface border border-brand-line rounded-lg whitespace-nowrap hover:bg-brand-soft"
                   >
                     Copy Payroll Details
                   </button>
@@ -308,17 +309,17 @@ export function SalarySettingsPage() {
               </div>
             ) : (
               <div className="mt-4 space-y-3">
-                <p className="text-sm text-slate-600">
+                <p className="text-sm text-ink-2">
                   Provision a dedicated NUBAN via Paystack Test Mode (`preferred_bank: test-bank`) as the source account for your salary splits.
                 </p>
                 {kycQuery.data && kycQuery.data.status !== 'verified' ? (
-                  <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+                  <div className={`${alertWarningCls} space-y-2`}>
                     <p>
                       Identity verification (KYC) must be approved before activating your dedicated collection account.
                     </p>
                     <Link
                       to="/kyc"
-                      className="inline-block px-3 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded-lg"
+                      className="inline-block px-3 py-1.5 text-xs font-semibold text-white bg-navy rounded-lg"
                     >
                       Complete KYC Verification
                     </Link>
@@ -328,7 +329,7 @@ export function SalarySettingsPage() {
                     type="button"
                     onClick={handleProvisionDva}
                     disabled={dvaLoading}
-                    className="mt-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0F172A] hover:bg-slate-800 disabled:opacity-50 rounded-lg"
+                    className="mt-2 px-5 py-2.5 text-sm font-semibold text-white bg-navy hover:bg-navy-hover disabled:opacity-50 rounded-lg"
                   >
                     {dvaLoading ? 'Creating Account...' : 'Create Paystack Collection Account'}
                   </button>
@@ -338,9 +339,9 @@ export function SalarySettingsPage() {
           </div>
 
           {collectionQuery.data?.collectionAccount && (
-            <form onSubmit={handleVerifyIncomingRef} className="pt-5 border-t border-slate-200 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">Verify or Requery Sandbox Transfer</h3>
-              <p className="text-xs text-slate-500">
+            <form onSubmit={handleVerifyIncomingRef} className="pt-5 border-t border-line space-y-3">
+              <h3 className="text-sm font-semibold text-ink">Verify or Requery Sandbox Transfer</h3>
+              <p className="text-xs text-ink-3">
                 Enter a Paystack transaction reference to verify directly against Paystack API, or leave blank to trigger a DVA requery.
               </p>
               <div className="flex flex-col sm:flex-row gap-2">
@@ -349,12 +350,12 @@ export function SalarySettingsPage() {
                   value={verifyRef}
                   onChange={(e) => setVerifyRef(e.target.value)}
                   placeholder="Optional Paystack reference (e.g. T123456789)"
-                  className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]"
+                  className={`${fieldBaseCls} flex-1 font-mono`}
                 />
                 <button
                   type="submit"
                   disabled={requeryLoading}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#0D7A5F] hover:bg-[#095C47] disabled:opacity-50 rounded-lg whitespace-nowrap"
+                  className="px-4 py-2 text-xs font-semibold text-on-brand bg-brand-solid hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg whitespace-nowrap"
                 >
                   {requeryLoading ? 'Checking...' : 'Verify / Requery'}
                 </button>
