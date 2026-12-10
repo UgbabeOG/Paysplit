@@ -67,56 +67,26 @@ function AuthBrandLink({ dark = false }: { dark?: boolean }) {
 
 function AuthShell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
   return (
-    <div className="min-h-screen bg-app text-ink lg:grid lg:grid-cols-2">
-      <aside
-        className="relative hidden overflow-hidden bg-hero p-10 text-white lg:flex lg:flex-col lg:justify-between"
-        aria-label="About PaySplit"
-      >
-        <div
-          className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 rounded-full bg-brand/20 blur-3xl"
-          aria-hidden="true"
-        />
-        <div
-          className="pointer-events-none absolute -bottom-32 -left-24 h-80 w-80 rounded-full bg-brand-strong/20 blur-3xl"
-          aria-hidden="true"
-        />
-        <div className="relative">
-          <AuthBrandLink dark />
+    <div className="min-h-screen bg-app text-ink flex flex-col">
+      <header className="h-16 shrink-0 border-b border-line bg-surface">
+        <div className="mx-auto h-full max-w-7xl px-4 sm:px-6 flex items-center justify-between">
+          <AuthBrandLink />
+          <ThemeToggle compact />
         </div>
-        <div className="relative max-w-lg">
-          <h2 className="text-4xl font-bold leading-[1.15] [text-wrap:balance]">
-            We automate salary partitions that ignite <span className="text-brand-400">financial clarity.</span>
-          </h2>
-          <p className="mt-4 text-base leading-relaxed text-white/80">
-            One salary credit, split deterministically across savings wallets, obligations, and beneficiaries — backed by an immutable double-entry ledger.
-          </p>
-          <ul className="mt-8 space-y-3 text-sm text-white/85">
-            {[
-              'Dedicated NUBAN collection account for every verified user',
-              'Integer-kobo allocations with zero unrecorded balance',
-              'BVN, NIN, or International ID + liveness check before payout',
-            ].map((item) => (
-              <li key={item} className="flex items-start gap-2.5">
-                <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand-300" aria-hidden="true" />
-                {item}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <p className="relative text-xs text-white/60">Sandbox &amp; test mode — no real funds are moved.</p>
-      </aside>
+      </header>
 
-      <main className="flex items-center justify-center p-4 sm:p-6">
-        <div
-          className={`w-full ${wide ? 'max-w-2xl' : 'max-w-md'} rounded-2xl border border-line bg-surface p-6 shadow-sm sm:p-8`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <AuthBrandLink />
-            <ThemeToggle compact />
-          </div>
+      <main className="flex-1 flex items-center justify-center px-4 py-10 sm:px-6">
+        <div className={`w-full ${wide ? 'max-w-2xl' : 'max-w-md'}`}>
           {children}
         </div>
       </main>
+
+      <footer className="h-14 shrink-0 border-t border-line bg-surface">
+        <div className="mx-auto h-full max-w-7xl px-4 sm:px-6 flex items-center justify-between text-xs text-ink-3">
+          <span>PaySplit 2026</span>
+          <span>Terms of Use · Privacy Policy</span>
+        </div>
+      </footer>
     </div>
   );
 }

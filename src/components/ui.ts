@@ -11,7 +11,7 @@ export const labelCls = 'block text-sm font-medium text-ink-2';
 export const labelXsCls = 'block text-xs font-medium text-ink-2';
 
 export const fieldBaseCls =
-  'rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-sm text-ink shadow-none placeholder:text-ink-3 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand disabled:cursor-not-allowed disabled:opacity-60';
+  'rounded-xl border border-line-strong bg-surface px-3.5 py-3 text-sm text-ink shadow-none placeholder:text-ink-3 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:opacity-60';
 
 /** Standard form field (labelled, full width, 44px touch target). */
 export const fieldCls = `mt-1 w-full min-h-11 ${fieldBaseCls}`;
@@ -41,8 +41,8 @@ export const btnNavySmCls =
 export const btnSecondarySmCls =
   'inline-flex min-h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-app disabled:cursor-not-allowed disabled:opacity-50';
 
-export const cardCls = 'rounded-xl border border-line bg-surface p-6';
-export const cardClsSm = 'rounded-xl border border-line bg-surface p-5';
+export const cardCls = 'rounded-[14px] border border-line bg-surface p-6';
+export const cardClsSm = 'rounded-[14px] border border-line bg-surface p-4';
 
 export const alertErrorCls =
   'rounded-lg border border-danger-line bg-danger-soft p-3 text-xs text-danger-text';

@@ -361,7 +361,7 @@ export function DashboardPage() {
     <AppShell title="Dashboard" hideHeaderBar>
       <div className="space-y-6">
         {/* Hero Obsidian Card matching docs/design/23.00.38.png */}
-        <section className="rounded-2xl bg-hero text-white p-6 sm:p-7 border border-line/20">
+        <section className="rounded-[14px] bg-hero text-white px-5 py-6 sm:px-7 sm:py-7 border border-line/20">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
             <div className="space-y-3 max-w-xl">
               <div>
@@ -491,7 +491,7 @@ export function DashboardPage() {
         )}
 
         {/* 4 KPI Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 -mt-1">
           <div className={cardClsSm}>
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-ink-3">Salary Account Balance</span>
