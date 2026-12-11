@@ -128,13 +128,16 @@ func NewClient(secretKey string) (*Client, error) {
 }
 
 func (c *Client) SetWebhookSecret(secret string) {
+	if c == nil {
+		return
+	}
 	if trimmed := strings.TrimSpace(secret); trimmed != "" {
 		c.webhookSecret = trimmed
 	}
 }
 
 func (c *Client) VerifyWebhookSignature(raw []byte, signature string) bool {
-	if signature == "" {
+	if c == nil || signature == "" {
 		return false
 	}
 	secret := c.webhookSecret

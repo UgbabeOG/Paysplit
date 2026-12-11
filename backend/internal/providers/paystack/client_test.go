@@ -81,6 +81,14 @@ func TestWebhookSignatureUsesRawBodyAndSHA512(t *testing.T) {
 	}
 }
 
+func TestNilClientWebhookVerificationFailsClosed(t *testing.T) {
+	var client *Client
+	client.SetWebhookSecret("sk_test_example") // must not panic
+	if client.VerifyWebhookSignature([]byte(`{}`), "any-signature") {
+		t.Fatal("nil client accepted a webhook signature")
+	}
+}
+
 func TestResolutionNetworkErrorsDoNotExposeAccountNumber(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	server.Close()

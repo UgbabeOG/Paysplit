@@ -362,7 +362,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = s.database.Exec(r.Context(), `
 		INSERT INTO audit_logs (user_id, actor_type, actor_email, action, resource_type, resource_id, metadata)
-		VALUES ($1, 'user', $2, 'password_changed', 'user', $1::text, '{}'::jsonb)`, uid, email)
+		VALUES ($1, 'user', $2, 'password_changed', 'user', $3, '{}'::jsonb)`, uid, email, uid)
 	if s.notifier != nil {
 		_ = s.notifier.NotifyUser(r.Context(), notifications.NotifyInput{
 			UserID:   uid,

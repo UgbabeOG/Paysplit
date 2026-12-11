@@ -98,6 +98,11 @@ func NewWithAuth(database *pgxpool.Pool, origin string, logger *slog.Logger, ver
 	server.auth = verifier
 	server.clerkKey = clerkPublishableKey
 	server.clerkDirectory = clerkDirectory
+	// A typed-nil *paystack.Client must not masquerade as a configured
+	// provider inside the bankProvider interface.
+	if client, ok := paystackClient.(*paystack.Client); ok && client == nil {
+		paystackClient = nil
+	}
 	server.paystack = paystackClient
 	if full, ok := paystackClient.(paystackGateway); ok {
 		server.paystackFull = full
@@ -135,6 +140,11 @@ func (s *Server) ConfigureRuntime(opts RuntimeOptions) {
 }
 
 func (s *Server) ConfigureKYC(provider kycProvider, secrets kystore.Secrets) {
+	// Same typed-nil trap as the Paystack client: normalize a nil
+	// *dojah.Client to a true nil interface so "configured" checks hold.
+	if client, ok := provider.(*dojah.Client); ok && client == nil {
+		provider = nil
+	}
 	s.dojah = provider
 	s.kycSecrets = secrets
 	s.kycSecretsOK = secrets.Configured()
