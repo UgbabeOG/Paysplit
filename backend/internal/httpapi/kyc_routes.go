@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
+	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
 )
 
 var (
@@ -21,23 +22,24 @@ var (
 )
 
 type kycStatusResponse struct {
-	Status             string     `json:"status"`
-	KYCRegion          string     `json:"kycRegion"`
-	NGIDType           string     `json:"ngIdType"`
-	ProviderCode       string     `json:"providerCode"`
-	NinMasked          string     `json:"ninMasked"`
-	BvnMasked          string     `json:"bvnMasked"`
-	DocumentType       string     `json:"documentType"`
-	DocumentMasked     string     `json:"documentMasked"`
-	DOB                string     `json:"dob"`
-	LivenessStatus     string     `json:"livenessStatus"`
-	LivenessConfidence *float64   `json:"livenessConfidence"`
-	Provider           string     `json:"provider"`
-	ProviderReference  string     `json:"providerReference"`
-	RejectionReason    string     `json:"rejectionReason"`
-	VerifiedAt         *time.Time `json:"verifiedAt"`
-	UpdatedAt          time.Time  `json:"updatedAt"`
-	DojahConfigured    bool       `json:"dojahConfigured"`
+	Status                  string     `json:"status"`
+	KYCRegion               string     `json:"kycRegion"`
+	NGIDType                string     `json:"ngIdType"`
+	ProviderCode            string     `json:"providerCode"`
+	ProviderCodeExplanation string     `json:"providerCodeExplanation"`
+	NinMasked               string     `json:"ninMasked"`
+	BvnMasked               string     `json:"bvnMasked"`
+	DocumentType            string     `json:"documentType"`
+	DocumentMasked          string     `json:"documentMasked"`
+	DOB                     string     `json:"dob"`
+	LivenessStatus          string     `json:"livenessStatus"`
+	LivenessConfidence      *float64   `json:"livenessConfidence"`
+	Provider                string     `json:"provider"`
+	ProviderReference       string     `json:"providerReference"`
+	RejectionReason         string     `json:"rejectionReason"`
+	VerifiedAt              *time.Time `json:"verifiedAt"`
+	UpdatedAt               time.Time  `json:"updatedAt"`
+	DojahConfigured         bool       `json:"dojahConfigured"`
 }
 
 func (s *Server) getKYCStatus(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +85,7 @@ func (s *Server) getKYCStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status.DojahConfigured = s.dojah != nil
+	status.ProviderCodeExplanation = kystore.ExplainProviderCode(status.ProviderCode)
 	if livenessConfidence.Valid {
 		if value, err := livenessConfidence.Float64Value(); err == nil && value.Valid {
 			confidence := value.Float64
@@ -106,7 +109,7 @@ type kycInitiateRequest struct {
 
 func (s *Server) initiateKYC(w http.ResponseWriter, r *http.Request) {
 	var input kycInitiateRequest
-	if !decodeRequest(w, r, &input) {
+	if !decodeLargeRequest(w, r, &input, 6<<20) {
 		return
 	}
 	if !s.kycSecretsOK {
@@ -176,12 +179,13 @@ func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to securely store KYC details"})
 		return
 	}
+	uid := requestUserID(r)
 	_, err = s.database.Exec(r.Context(), `
 		INSERT INTO kyc_records (
 			user_id, status, kyc_region, document_type, document_masked, document_encrypted,
 			dob, liveness_status, provider, provider_code, rejection_reason
 		)
-		VALUES ($1, 'pending', 'INTL', $2, $3, $4, $5, 'submitted', 'manual_intl_review', '', '')
+		VALUES ($1, 'pending', 'INTL', $2, $3, $4, $5, 'submitted', 'manual_intl_review', 'PENDING_MANUAL_REVIEW', '')
 		ON CONFLICT (user_id) DO UPDATE SET
 			status = 'pending',
 			kyc_region = 'INTL',
@@ -191,11 +195,11 @@ func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request
 			dob = EXCLUDED.dob,
 			liveness_status = 'submitted',
 			provider = 'manual_intl_review',
-			provider_code = '',
+			provider_code = 'PENDING_MANUAL_REVIEW',
 			rejection_reason = '',
 			verified_at = NULL,
 			updated_at = NOW()`,
-		requestUserID(r), input.DocumentType, kystore.Mask(input.DocumentNumber), encrypted, input.DOB,
+		uid, input.DocumentType, kystore.Mask(input.DocumentNumber), encrypted, input.DOB,
 	)
 	if err != nil {
 		s.logger.Error("kyc_international_store_failed", "error", err)
@@ -203,7 +207,17 @@ func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if input.Country != "" {
-		_, _ = s.database.Exec(r.Context(), `UPDATE users SET country = $1, updated_at = NOW() WHERE id = $2`, input.Country, requestUserID(r))
+		_, _ = s.database.Exec(r.Context(), `UPDATE users SET country = $1, updated_at = NOW() WHERE id = $2`, input.Country, uid)
+	}
+	var userEmail string
+	if s.database.QueryRow(r.Context(), `SELECT email FROM users WHERE id = $1`, uid).Scan(&userEmail) == nil && s.notifier != nil {
+		_ = s.notifier.NotifyUser(r.Context(), notifications.NotifyInput{
+			UserID:   uid,
+			Email:    userEmail,
+			Category: "kyc_submitted",
+			Title:    "International KYC Submitted",
+			Message:  "Your international identity document and liveness selfie are under manual compliance review.",
+		})
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status": "pending", "kycRegion": "INTL", "documentType": input.DocumentType,
@@ -264,6 +278,7 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 		bvnHash = s.kycSecrets.Fingerprint(input.BVN)
 	}
 
+	uid := requestUserID(r)
 	initialStatus := "pending"
 	if s.dojah != nil {
 		initialStatus = "in_progress"
@@ -292,7 +307,7 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 			rejection_reason = '',
 			verified_at = NULL,
 			updated_at = NOW()`,
-		requestUserID(r), initialStatus, input.NGIDType, ninMasked, ninEncrypted, ninHash,
+		uid, initialStatus, input.NGIDType, ninMasked, ninEncrypted, ninHash,
 		bvnMasked, bvnEncrypted, bvnHash, input.DOB,
 	)
 	if err != nil {
@@ -305,19 +320,18 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 			"status": "pending", "kycRegion": "NG", "ngIdType": input.NGIDType,
 			"ninMasked": ninMasked, "bvnMasked": bvnMasked, "livenessStatus": "submitted",
 			"dojahConfigured": false,
-			"message":         "KYC details were stored as pending. Configure a supported Dojah sandbox flow or await manual review before disbursement.",
+			"message":         "KYC details were stored as pending. Configure Dojah sandbox credentials or complete admin review before disbursement.",
 		})
 		return
 	}
 
 	userEmail, firstName, lastName := "", "", ""
-	if err := s.database.QueryRow(r.Context(), `SELECT email, first_name, last_name FROM users WHERE id = $1`, requestUserID(r)).
+	if err := s.database.QueryRow(r.Context(), `SELECT email, first_name, last_name FROM users WHERE id = $1`, uid).
 		Scan(&userEmail, &firstName, &lastName); err != nil {
 		s.logger.Error("kyc_user_read_failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to complete KYC submission"})
 		return
 	}
-	_ = userEmail
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 
@@ -385,8 +399,6 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 		}
 	}
 
-	verifiedAtSQL := "NULL"
-	_ = verifiedAtSQL
 	_, err = s.database.Exec(r.Context(), `
 		UPDATE kyc_records
 		SET status = $1,
@@ -398,27 +410,48 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 		    verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE NULL END,
 		    updated_at = NOW()
 		WHERE user_id = $7`,
-		status, livenessStatus, confidence, providerReference, providerCode, rejectionReason, requestUserID(r),
+		status, livenessStatus, confidence, providerReference, providerCode, rejectionReason, uid,
 	)
 	if err != nil {
 		s.logger.Error("kyc_provider_status_store_failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to store KYC provider result"})
 		return
 	}
-	if status == "requires_review" {
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"status": status, "kycRegion": "NG", "ngIdType": input.NGIDType,
-			"ninMasked": ninMasked, "bvnMasked": bvnMasked, "livenessStatus": livenessStatus,
-			"livenessConfidence": confidence, "providerCode": providerCode,
-			"rejectionReason": rejectionReason,
-		})
-		return
+
+	if status == "verified" && s.splits != nil {
+		_ = s.splits.EnqueueHeldSalaryCycles(r.Context(), uid)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	if s.notifier != nil && userEmail != "" {
+		cat := "kyc_submitted"
+		title := "KYC Verification Submitted"
+		msg := rejectionReason
+		if status == "verified" {
+			cat = "kyc_verified"
+			title = "Identity Verified"
+			msg = "Your identity and liveness verification passed. Your PaySplit salary collection and split features are unlocked."
+		} else if status == "rejected" {
+			cat = "kyc_rejected"
+			title = "Identity Verification Rejected"
+		}
+		_ = s.notifier.NotifyUser(r.Context(), notifications.NotifyInput{
+			UserID:   uid,
+			Email:    userEmail,
+			Category: cat,
+			Title:    title,
+			Message:  msg,
+		})
+	}
+
+	httpStatus := http.StatusOK
+	if status == "requires_review" {
+		httpStatus = http.StatusAccepted
+	}
+	writeJSON(w, httpStatus, map[string]any{
 		"status": status, "kycRegion": "NG", "ngIdType": input.NGIDType,
 		"ninMasked": ninMasked, "bvnMasked": bvnMasked, "livenessStatus": livenessStatus,
 		"livenessConfidence": confidence, "providerCode": providerCode,
-		"rejectionReason": rejectionReason,
+		"providerCodeExplanation": kystore.ExplainProviderCode(providerCode),
+		"rejectionReason":         rejectionReason,
 	})
 }
 

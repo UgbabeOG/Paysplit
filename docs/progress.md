@@ -1,51 +1,23 @@
 # Implementation Progress
 
-Status reflects work performed in this workspace; checked boxes indicate source/configuration changes, not live deployment or provider certification.
+Status reflects work performed and verified in this workspace. Checked boxes indicate implemented source code and locally runnable checks; live third-party sandbox runs and external PostgreSQL integration execution depend on external infrastructure/credentials.
 
-## Completed and verified in this workspace
+## Completed in This Workspace
 
-- [x] Inspected the project tree, available Git branches, frontend/backend structure, migrations, tests, and deployment configuration.
-- [x] Added Go API foundation: configuration, pgx pool, embedded golang-migrate setup, graceful shutdown, HTTP timeouts, health/readiness, CORS/security headers, and structured request logs.
-- [x] Added Clerk RS256/JWKS authentication with issuer, audience, expiry, and not-before validation.
-- [x] Added authenticated Go endpoints for profile and salary profile read/update, ownership-scoped rule listing, and allocation previews.
-- [x] Added transactionally idempotent Clerk user provisioning with default KYC, salary, savings-wallet, and financial-account records.
-- [x] Added ownership-scoped beneficiary and allocation-rule CRUD, active-percentage cap enforcement, safe bank/account resolution through a test-mode-only Paystack adapter, and linked-destination delete protection.
-- [x] Added Go KYC status/initiation routes with AES-256-GCM PII encryption, keyed HMAC fingerprints, masked responses, explicit pending/review/verified/rejected states, and fail-closed Dojah provider boundaries.
-- [x] Added Go ledger balance primitives and a signed Paystack payment webhook boundary that verifies incoming transactions, deduplicates event IDs, holds unapproved KYC salary cycles, and writes balanced salary-inflow ledger entries transactionally.
-- [x] Added integer-kobo allocation engine and focused unit tests, including maximum-value arithmetic and nullable preview fields.
-- [x] Added Dojah fail-closed handling and real documented selfie endpoint usage to the legacy TypeScript adapter; removed the length-only fake success path.
-- [x] Improved legacy TypeScript admin bootstrap, held-payment recording/reprocessing, transfer uncertainty handling, and background-job claiming/recovery.
-- [x] Updated the legacy financial workflow test to assert that a verified salary received during incomplete KYC is persisted as held, not discarded.
-- [x] Added `VITE_API_BASE_URL` support to frontend API fetch helpers.
-- [x] Added Go Dockerfile, GitHub Actions workflow, and migration/status/security/provider documentation.
-- [x] Added ignore rules for PostgreSQL runtime directories.
-- [x] Installed Bun and restored dependencies from the existing Bun lockfile to run frontend checks.
+- [x] **Frontend SPA & Visual System:** Complete React/TypeScript/Tailwind SPA matching the design screenshots in `docs/design/`, with a global CSS-variable light/dark `ThemeToggle`, onboarding & email verification flows, dashboard KPIs/charts, multi-wallets, beneficiaries, 1-rule-per-destination split rules & preview, salary cycles, filtered transaction history, printable/PDF receipts, CSV/PDF statements, notifications/security profile, and isolated Compliance Admin portal.
+- [x] **Go Backend Feature Parity (`backend/`):**
+  - [x] Config, bounded `pgxpool` connection pool, embedded `golang-migrate` runner (`migrations/001`–`006`), graceful shutdown, and `/health` + `/ready` probes.
+  - [x] Dual Clerk RS256/JWKS + local `scrypt`/JWT authentication, `token_version` session revocation, fail-closed CORS/security headers, strict JSON decoding (`DisallowUnknownFields`), and rate limiting (`429`).
+  - [x] AES-256-GCM KYC encryption, HMAC-SHA256 blind indexes, masked responses, all 7 KYC statuses, Dojah BVN/NIN + selfie adapter, International KYC path, and signed Dojah webhook (`x-dojah-signature`).
+  - [x] Double-entry accounting engine (`internal/ledger`), integer-kobo split calculator (`internal/allocations`), and ACID split orchestrator (`internal/splits`) enforcing KYC gates, gross-base percentage math, insufficient-funds skipping, 1-rule-per-destination, safe deletion guards, Wallet-to-collection movements, and failed-transfer reversals.
+  - [x] Paystack test-mode provider client (banks, NUBAN resolve, DVA creation/requery, incoming transaction verify, transfer recipient, initiate transfer with uncertain-timeout detection, transfer verification, raw-body HMAC-SHA512 webhooks).
+  - [x] Multi-worker safe `processing_jobs` background runner (`FOR UPDATE SKIP LOCKED`), stale lease recovery, uncertain transfer reconciliation, and informational payday reminders.
+  - [x] Pure-Go PDF receipt/statement generator (`internal/pdf`), CSV statements, Resend/in-app notification dispatcher (`internal/notifications`), and isolated Compliance Admin endpoints.
+- [x] **PostgreSQL Schema Parity (`migrations/001`–`006`):** Added `006_go_runtime_parity.up.sql` aligning `users.role`, `auth_tokens`, `admin_test_runs`, `processing_jobs` (`next_run_at`, `running`), `notifications` (`read_at`), `collection_accounts` (`provider_customer_code`, `bank_slug`), and beneficiary categories across both runtimes.
+- [x] **Docker & Completion Criteria:** Updated `Dockerfile` to `golang:1.26-alpine` matching `go.mod` and created **[Completion Criteria](./completion-criteria.md)** documenting all PRD, Go parity, financial, security, and submission gates.
 
-## Verification results
+## Pending External Infrastructure / Credentials
 
-- Go: `gofmt`, `go test ./...`, `go vet ./...`, and `go build ./...` passed after the Go API changes.
-- PostgreSQL integration: disposable PostgreSQL 17 tests passed for Clerk user provisioning/idempotency and collision handling, beneficiary creation with provider-resolved details, beneficiary ownership, allocation percentage limits, rule updates, and guarded deletion.
-- PostgreSQL KYC integration passed for masked and encrypted PII storage, pending state without Dojah credentials, verified provider state, and masked status responses.
-- Paystack adapter unit tests passed using an HTTP test server; live Paystack sandbox behavior has not been tested.
-- Frontend: `bun run lint` passed; `bun run build` passed with existing Vite `__dirname` and large-chunk warnings.
-- Frontend tests: the full suite initially exposed a stale assertion expecting KYC-incomplete verified salary to be ignored. The test was corrected to require a held/recorded payment, and the complete `bun run test` suite passed (13 tests).
-- Docker: `docker build -t paysplit-api:local .` passed.
-- Docker: rebuilt the Go API image after KYC and webhook additions; image build passed.
-- Frontend: latest `bun run lint`, `bun run test` (13 tests), and `bun run build` passed. The build reports the existing Vite `__dirname` and large-bundle warnings.
-- PostgreSQL: started a disposable PostgreSQL 17 container, confirmed Go migrations reached version 4 and the four core tables exist, and verified `/health` and `/ready`; the temporary service was stopped and removed.
-
-## Pending / incomplete
-
-- [x] Reran the complete `bun run test` suite after the held-payment assertion update (13 tests passed).
-- [ ] Complete repository-owner review of historical database blobs. Index cleanup is committed; historical blobs remain unless separately remediated.
-- [ ] Verify TypeScript/PGlite migration compatibility and all legacy behavioral changes.
-- [ ] Complete Go transfer/reconciliation, jobs, notifications, wallets, and admin. Go KYC and the held-salary/webhook ledger foundation exist, but live provider verification and full allocation execution remain unverified.
-- [ ] Complete frontend API cutover to Go and verify all screens.
-- [ ] Obtain provider sandbox credentials and test actual supported Dojah/Paystack/Resend behaviors.
-- [ ] Validate Paystack funds source, settlement, segregation, and reconciliation; live payouts remain blocked.
-- [ ] Run PostgreSQL integration tests for migrations, ownership, webhook handling, ledger recovery, and transfers.
-- [ ] Deploy Vercel/Go/PostgreSQL and verify live health only after credentials/permissions are supplied.
-
-## Current release status
-
-**PARTIAL / NOT READY FOR PRODUCTION CUTOVER.** Go now has a small authenticated product API but does not provide feature parity. No deployment or live provider tests were performed. See [technical-audit.md](./technical-audit.md) and [go-backend-migration.md](./go-backend-migration.md).
+- [ ] **External PostgreSQL Integration Test Run:** Execute `TEST_DATABASE_URL=postgres://... go test -v ./backend/...` against a live PostgreSQL 15+ instance (no standalone Postgres daemon runs inside the preview container; DB-backed integration tests skip cleanly when `TEST_DATABASE_URL` is unset).
+- [ ] **Live Sandbox Provider Certification:** Supply `PAYSTACK_SECRET_KEY=sk_test_...`, `DOJAH_APP_ID`, `DOJAH_SECRET_KEY`, and `RESEND_API_KEY` to validate external sandbox calls end-to-end.
+- [ ] **Production Deployment & Cutover:** Deploy frontend (Vercel), Go API container (`Dockerfile`), and managed PostgreSQL (e.g. Neon), verify `/health` and `/ready`, and validate Paystack payout fund segregation before enabling live mode.

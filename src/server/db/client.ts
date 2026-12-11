@@ -154,12 +154,37 @@ export async function createDatabase(options?: {
   if ((!databaseUrl || databaseUrl.trim().length === 0) && process.env.NODE_ENV === 'production') {
     throw new Error('DATABASE_URL is required in production; local PGlite is development-only.');
   }
-  const db: Database = databaseUrl && databaseUrl.trim().length > 0
-    ? new PgDatabase(databaseUrl.trim())
-    : new PGliteDatabase(options?.pgliteDir ?? path.resolve(process.cwd(), '.paysplit-pgdata'));
 
-  await runMigrations(db);
-  return db;
+  if (databaseUrl && databaseUrl.trim().length > 0) {
+    const db = new PgDatabase(databaseUrl.trim());
+    await runMigrations(db);
+    return db;
+  }
+
+  const pgliteDir = options?.pgliteDir ?? path.resolve(process.cwd(), '.paysplit-pgdata');
+  let db = new PGliteDatabase(pgliteDir);
+  try {
+    await db.ping();
+    await runMigrations(db);
+    return db;
+  } catch (err) {
+    if (pgliteDir === 'memory://') {
+      throw err;
+    }
+    console.warn(
+      `[paysplit-db] Local PGlite data directory failed to initialize (${err instanceof Error ? err.message : 'unknown error'}); resetting ${pgliteDir}`,
+    );
+    try {
+      await db.close();
+    } catch {
+      // ignore close error on uninitialized instance
+    }
+    fs.rmSync(pgliteDir, { recursive: true, force: true });
+    db = new PGliteDatabase(pgliteDir);
+    await db.ping();
+    await runMigrations(db);
+    return db;
+  }
 }
 
 export async function runMigrations(db: Database): Promise<void> {

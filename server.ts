@@ -15,7 +15,12 @@ import { logger } from './src/server/utils/logger.ts';
 async function startServer() {
   assertProductionSecrets();
 
-  const port = Number(process.env.PORT || 3000);
+  const rawPort = process.env.PORT;
+  const port = Number(
+    rawPort && process.env.NGINX_PORT && rawPort === process.env.NGINX_PORT
+      ? process.env.DEFAULT_APP_PORT || 3000
+      : rawPort || process.env.DEFAULT_APP_PORT || 3000,
+  );
   const db = await createDatabase();
   const paymentProvider = new PaystackProvider();
   const kycProvider = new DojahKycProvider();

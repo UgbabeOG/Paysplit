@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -8,49 +9,79 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
-	AppEnv              string
-	Port                string
-	DatabaseURL         string
-	ClerkSecretKey      string
-	CORSOrigin          string
-	ClerkIssuer         string
-	ClerkJWKSURL        string
-	ClerkAudience       string
-	ClerkPublishableKey string
-	DojahAppID          string
-	DojahSecretKey      string
-	DojahWebhookSecret  string
-	DojahBaseURL        string
-	PaystackKey         string
-	KYCEncryptionKey    string
-	KYCHMACKey          string
-	ResendAPIKey        string
-	AdminPasscode       string
+	AppEnv                string
+	Port                  string
+	DatabaseURL           string
+	CORSOrigin            string
+	SessionSecret         string
+	ClerkSecretKey        string
+	ClerkIssuer           string
+	ClerkJWKSURL          string
+	ClerkAudience         string
+	ClerkPublishableKey   string
+	DojahAppID            string
+	DojahSecretKey        string
+	DojahWebhookSecret    string
+	DojahBaseURL          string
+	PaystackKey           string
+	PaystackWebhookSecret string
+	KYCEncryptionKey      string
+	KYCHMACKey            string
+	ResendAPIKey          string
+	ResendFromEmail       string
+	AppURL                string
+	AdminPasscode         string
+	DevAdminBootstrap     bool
+	WorkerInterval        time.Duration
 }
 
 func Load() (Config, error) {
+	workerMs := 15000
+	if rawMs := strings.TrimSpace(os.Getenv("WORKER_INTERVAL_MS")); rawMs != "" {
+		parsedMs, err := strconv.Atoi(rawMs)
+		if err != nil || parsedMs < 1000 || parsedMs > 300000 {
+			return Config{}, fmt.Errorf("WORKER_INTERVAL_MS must be between 1000 and 300000")
+		}
+		workerMs = parsedMs
+	}
+
+	paystackKey := strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY"))
+	paystackWebhook := strings.TrimSpace(os.Getenv("PAYSTACK_WEBHOOK_SECRET"))
+	if paystackWebhook == "" {
+		paystackWebhook = paystackKey
+	}
+
+	sessionSecret := strings.TrimSpace(os.Getenv("SESSION_SECRET"))
+
 	cfg := Config{
-		AppEnv:              value("APP_ENV", "development"),
-		Port:                value("PORT", "8080"),
-		DatabaseURL:         strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		ClerkSecretKey:      strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")),
-		CORSOrigin:          value("CORS_ORIGIN", "http://localhost:3000"),
-		ClerkIssuer:         strings.TrimSpace(os.Getenv("CLERK_ISSUER")),
-		ClerkJWKSURL:        strings.TrimSpace(os.Getenv("CLERK_JWKS_URL")),
-		ClerkAudience:       strings.TrimSpace(os.Getenv("CLERK_AUDIENCE")),
-		ClerkPublishableKey: strings.TrimSpace(os.Getenv("VITE_CLERK_PUBLISHABLE_KEY")),
-		DojahAppID:          strings.TrimSpace(os.Getenv("DOJAH_APP_ID")),
-		DojahSecretKey:      strings.TrimSpace(os.Getenv("DOJAH_SECRET_KEY")),
-		DojahWebhookSecret:  strings.TrimSpace(os.Getenv("DOJAH_WEBHOOK_SECRET")),
-		DojahBaseURL:        value("DOJAH_BASE_URL", "https://sandbox.dojah.io"),
-		PaystackKey:         strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY")),
-		KYCEncryptionKey:    strings.TrimSpace(os.Getenv("KYC_ENCRYPTION_KEY")),
-		KYCHMACKey:          strings.TrimSpace(os.Getenv("KYC_HMAC_KEY")),
-		ResendAPIKey:        strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
-		AdminPasscode:       strings.TrimSpace(os.Getenv("ADMIN_PASSCODE")),
+		AppEnv:                value("APP_ENV", "development"),
+		Port:                  value("PORT", "8080"),
+		DatabaseURL:           strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		CORSOrigin:            value("CORS_ORIGIN", "http://localhost:3000"),
+		SessionSecret:         sessionSecret,
+		ClerkSecretKey:        strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")),
+		ClerkIssuer:           strings.TrimSpace(os.Getenv("CLERK_ISSUER")),
+		ClerkJWKSURL:          strings.TrimSpace(os.Getenv("CLERK_JWKS_URL")),
+		ClerkAudience:         strings.TrimSpace(os.Getenv("CLERK_AUDIENCE")),
+		ClerkPublishableKey:   strings.TrimSpace(os.Getenv("VITE_CLERK_PUBLISHABLE_KEY")),
+		DojahAppID:            strings.TrimSpace(os.Getenv("DOJAH_APP_ID")),
+		DojahSecretKey:        strings.TrimSpace(os.Getenv("DOJAH_SECRET_KEY")),
+		DojahWebhookSecret:    strings.TrimSpace(os.Getenv("DOJAH_WEBHOOK_SECRET")),
+		DojahBaseURL:          value("DOJAH_BASE_URL", "https://sandbox.dojah.io"),
+		PaystackKey:           paystackKey,
+		PaystackWebhookSecret: paystackWebhook,
+		KYCEncryptionKey:      strings.TrimSpace(os.Getenv("KYC_ENCRYPTION_KEY")),
+		KYCHMACKey:            strings.TrimSpace(os.Getenv("KYC_HMAC_KEY")),
+		ResendAPIKey:          strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+		ResendFromEmail:       value("RESEND_FROM_EMAIL", "PaySplit <onboarding@resend.dev>"),
+		AppURL:                strings.TrimSpace(os.Getenv("APP_URL")),
+		AdminPasscode:         strings.TrimSpace(os.Getenv("ADMIN_PASSCODE")),
+		DevAdminBootstrap:     strings.EqualFold(strings.TrimSpace(os.Getenv("DEV_ADMIN_BOOTSTRAP")), "true"),
+		WorkerInterval:        time.Duration(workerMs) * time.Millisecond,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required; the Go API does not fall back to an in-memory or local database")
@@ -124,7 +155,20 @@ func Load() (Config, error) {
 		if key, ok := decodeKey(cfg.KYCHMACKey); !ok || len(key) < 32 {
 			return Config{}, fmt.Errorf("KYC_HMAC_KEY must be at least 32 bytes encoded as hex or base64")
 		}
+		if cfg.SessionSecret != "" && len(cfg.SessionSecret) < 32 {
+			return Config{}, fmt.Errorf("SESSION_SECRET must contain at least 32 characters in production")
+		}
 	}
+
+	if cfg.SessionSecret == "" {
+		// Ephemeral CSPRNG fallback for non-production local sessions / admin portal signing
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return Config{}, fmt.Errorf("generate session secret: %w", err)
+		}
+		cfg.SessionSecret = hex.EncodeToString(buf)
+	}
+
 	return cfg, nil
 }
 

@@ -17,8 +17,11 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/database"
 	"github.com/UgbabeOG/Paysplit/backend/internal/httpapi"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
+	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/dojah"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
+	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
+	"github.com/UgbabeOG/Paysplit/backend/internal/worker"
 )
 
 func main() {
@@ -73,6 +76,7 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("configure Paystack integration: %w", err)
 		}
+		paystackClient.SetWebhookSecret(cfg.PaystackWebhookSecret)
 	}
 	var dojahClient *dojah.Client
 	if cfg.DojahAppID != "" || cfg.DojahSecretKey != "" {
@@ -81,7 +85,26 @@ func run() error {
 			return fmt.Errorf("configure Dojah KYC: %w", err)
 		}
 	}
+
+	notifier := notifications.NewService(pool, cfg.ResendAPIKey, cfg.ResendFromEmail)
+	var gateway splits.PaymentGateway
+	if paystackClient != nil {
+		gateway = paystackClient
+	}
+	splitService := splits.NewService(pool, gateway, notifier, logger)
+
 	serverAPI := httpapi.NewWithAuth(pool, cfg.CORSOrigin, logger, verifier, cfg.ClerkPublishableKey, clerkDirectory, paystackClient)
+	serverAPI.ConfigureRuntime(httpapi.RuntimeOptions{
+		SessionSecret:      cfg.SessionSecret,
+		AdminPasscode:      cfg.AdminPasscode,
+		DevAdminBootstrap:  cfg.DevAdminBootstrap,
+		AppEnv:             cfg.AppEnv,
+		AppURL:             cfg.AppURL,
+		DojahWebhookSecret: cfg.DojahWebhookSecret,
+		PaystackClient:     paystackClient,
+		Notifier:           notifier,
+		SplitService:       splitService,
+	})
 	if cfg.KYCEncryptionKey != "" || cfg.KYCHMACKey != "" {
 		secrets, err := kystore.NewSecrets(cfg.KYCEncryptionKey, cfg.KYCHMACKey)
 		if err != nil {
@@ -91,6 +114,14 @@ func run() error {
 	} else {
 		serverAPI.ConfigureKYC(dojahClient, kystore.Secrets{})
 	}
+
+	bgWorker := worker.New(pool, splitService, gateway, notifier, logger, cfg.WorkerInterval)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		bgWorker.Run(ctx)
+	}()
+
 	handler := serverAPI.Handler()
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -119,6 +150,7 @@ func run() error {
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("gracefully shut down HTTP server: %w", err)
 	}
+	<-workerDone
 	return nil
 }
 

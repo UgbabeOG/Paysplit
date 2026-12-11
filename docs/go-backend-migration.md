@@ -2,42 +2,31 @@
 
 ## Target
 
-React + TypeScript frontend → versioned Go REST API → PostgreSQL. Go is intended to own authentication, authorization, KYC, users, salary setup, beneficiaries, allocation, payments, savings, ledger, notifications, jobs, and administration.
+React + TypeScript SPA (`src/`) → Versioned Go REST API (`backend/`) → PostgreSQL (`migrations/`).
 
-## Current Go implementation
+## Migration Status: Feature Parity Implemented in `backend/`
 
-- `backend/cmd/api`: startup, migrations, HTTP server timeouts, signal handling, graceful shutdown, and readiness probe.
-- `backend/internal/config`: required database URL, CORS origin and port validation, production configuration checks.
-- `backend/internal/database`: pgx connection pool and embedded golang-migrate migrations.
-- `backend/internal/auth`: Clerk JWKS-backed RS256 verification, issuer/audience/expiry/not-before validation, cached signing keys, and Clerk server-API user lookup.
-- `backend/internal/users`: transactionally provisions Clerk identities and the initial KYC record, salary profile, savings wallet, and per-user financial accounts; rejects identity collisions with local accounts.
-- `backend/internal/providers/paystack`: test-mode-only bank directory and NUBAN account resolution adapter; this is not a collection or payout integration.
-- `backend/internal/kyc` and `backend/internal/providers/dojah`: AES-256-GCM PII encryption, keyed HMAC fingerprints, masking, and a fail-closed Dojah NIN/BVN/liveness adapter. Live provider results remain blocked unless sandbox credentials and supported endpoint behavior are verified.
-- `backend/internal/httpapi`: `/health`, database-backed `/ready`, authenticated Clerk configuration, profile and salary profile APIs, beneficiary and allocation-rule CRUD, ownership-scoped allocation previews, CORS allowlist, security headers, and structured request logs.
-- `backend/internal/allocations`: integer-kobo allocation helper and unit tests, including maximum-value arithmetic and response-shape validation.
-- `migrations/`: existing PostgreSQL schema is embedded for the Go migrator; it is shared with the legacy TypeScript app during transition.
+All core domain logic and HTTP `/api/v1/*` routes have been ported from the transition TypeScript/Express server (`src/server/`) into Go under `backend/`:
 
-This is a partial migration, not feature parity. Go now provisions authenticated Clerk users and supports profile/salary settings, beneficiaries, allocation rules, and previews. Go KYC, payment/webhook processing, ledger orchestration, notifications, admin, and workers are not implemented. The frontend is not yet fully integrated with Go. Do not deploy the Go service as a replacement for the feature API.
+- **`backend/cmd/api`**: HTTP server startup, automatic embedded migrations (`001`–`006`), graceful shutdown, background worker lifecycle, and `/app/paysplit-api healthcheck` subcommand for container health checks.
+- **`backend/internal/config`**: Fail-closed configuration validation (`DATABASE_URL`, `APP_ENV`, `PORT`, `CORS_ORIGIN`, encryption/session secrets, Clerk/Paystack/Dojah/Resend credentials, and live-mode payout guardrails).
+- **`backend/internal/database`**: Bounded `pgxpool` connection pool (`MaxConns=15`, `MinConns=1`) and embedded `golang-migrate` runner recording versions in `paysplit_go_schema_migrations`.
+- **`backend/internal/security`**: `scrypt` password hashing, HMAC-SHA256 JWT signing/verification with `token_version` revocation, SHA-256 hashing, identity masking, and currency formatting.
+- **`backend/internal/auth` & `backend/internal/users`**: Dual Clerk RS256/JWKS + local email/password authentication, fail-closed subject isolation, and transactional provisioning of KYC, salary profile, default savings wallet, and 5 double-entry financial accounts.
+- **`backend/internal/kyc` & `backend/internal/providers/dojah`**: AES-256-GCM PII encryption, keyed HMAC-SHA256 fingerprints, fail-closed Dojah BVN/NIN + selfie threshold checks, international KYC workflow, and signed KYC webhooks.
+- **`backend/internal/providers/paystack`**: Test-mode Paystack adapter for banks directory, NUBAN resolution, DVA creation/requery, incoming transaction verification, transfer recipient registration, uncertain-timeout transfer handling, transfer status reconciliation, and raw-body HMAC-SHA512 webhook verification.
+- **`backend/internal/allocations` & `backend/internal/ledger`**: Zero-float `int64` kobo allocation calculation (`1–10` priority with creation tie-break, percentage calculated against gross salary base, skipping unfundable fixed rules) and balanced double-entry ledger posting (`ReconcileUserBalances`).
+- **`backend/internal/splits`**: Atomic incoming salary recording, KYC-held cycles, `FOR UPDATE` split execution, per-destination 1-rule enforcement, manual `"Run Now"`, failed transfer reversals, and Wallet-to-collection withdrawals.
+- **`backend/internal/worker`**: Multi-instance safe `processing_jobs` polling (`FOR UPDATE SKIP LOCKED`), stale lease recovery (`locked_at` > 2m), uncertain transfer status reconciliation, and informational payday reminders.
+- **`backend/internal/pdf` & `backend/internal/notifications`**: Pure-Go PDF receipt/statement generator, CSV statement writer, Resend email delivery, and notification persistence.
+- **`backend/internal/httpapi`**: Full REST API parity with the Express bridge (`auth_routes`, `user_routes`, `wallet_routes`, `beneficiary_routes`, `kyc_routes`, `kyc_webhook`, `payment_webhook`, `allocation_routes`, `rule_mutations`, `cycle_tx_routes`, `admin_routes`), plus CORS allowlisting, security headers, strict JSON decoding (`DisallowUnknownFields`), and per-IP rate limiting.
 
-## Migration sequence
+## Compatibility Notes
 
-1. Preserve and test existing PostgreSQL schema and Express contracts.
-2. Establish Go startup, configuration, migration, health, and allocation-test foundation.
-3. Port authentication verification, provisioning, and authorization; prove identity collision and resource ownership with PostgreSQL integration tests.
-4. Port profile, salary, beneficiaries, and allocation-rule APIs; continue with wallets and dashboard reads.
-5. Port KYC with fail-closed provider adapters and held-payment behavior.
-6. Port ledger, inbound verification, webhook durability, idempotent transfer state machine, and reconciliation.
-7. Port persistent job workers and notifications.
-8. Move frontend calls and tests to Go, endpoint by endpoint; remove Express only after verified feature parity.
-9. Run migration compatibility, security, and end-to-end checks before cutover.
+- SQL migrations `001` through `006` under `migrations/` are embedded into the Go binary (`migrations/embed.go`). Migration `006_go_runtime_parity.up.sql` guarantees full table/column parity (`users.role`, `auth_tokens`, `admin_test_runs`, extended beneficiary categories) across both Go and Node/PGlite runners.
+- The local preview environment (`npm run dev` / `server.ts`) still launches Vite + Express/PGlite on port `3000` so the project runs out-of-the-box without requiring an external PostgreSQL daemon in the dev container.
+- Setting `VITE_API_BASE_URL` points the React SPA directly at the Go API server (`PORT=8080` or container endpoint).
 
-## Compatibility and schema notes
+## Cutover Gate
 
-- SQL migrations were given `.up.sql` names for golang-migrate; the legacy TypeScript loader was updated to consume them.
-- Go uses `paysplit_go_schema_migrations` rather than the legacy `schema_migrations`, whose version representation differs.
-- The legacy API remains in the source tree only as a migration bridge. It is not proof of Go behavior.
-- `VITE_API_BASE_URL` is supported by the frontend client; the default remains same-origin for legacy/local use. Setting it to Go today will not provide the legacy API routes.
-
-## Cutover gate
-
-Do not remove the legacy API or point production frontend traffic at Go until endpoint contracts, authorization, data ownership, money movement, idempotency, job recovery, and relevant PostgreSQL integration tests pass. Production transfer enablement additionally requires verified provider segregation and reconciliation evidence.
+See **[Completion Criteria](./completion-criteria.md)** for the full checklist before retiring the legacy Express bridge in production (specifically running `TEST_DATABASE_URL=... go test ./backend/...` against PostgreSQL 15+ and executing sandbox Paystack/Dojah/Resend checks with real credentials).

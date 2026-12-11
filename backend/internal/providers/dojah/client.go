@@ -2,6 +2,9 @@ package dojah
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,6 +185,35 @@ func (c *Client) VerifyBVN(ctx context.Context, bvn, firstName, lastName, dob st
 		code = "VERIFIED"
 	}
 	return BvnResult{Matched: matched, ReferenceID: response.Entity.ReferenceID, ProviderCode: code}, nil
+}
+
+func VerifyWebhookSignature(rawBody []byte, signature, webhookSecret string) bool {
+	secret := strings.TrimSpace(webhookSecret)
+	sig := strings.TrimSpace(signature)
+	if secret == "" || sig == "" {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(rawBody)
+	expected := hex.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(expected), []byte(sig))
+}
+
+func ParseWebhookStatus(rawStatus string) string {
+	switch strings.ToLower(strings.TrimSpace(rawStatus)) {
+	case "verified", "completed", "approved", "success":
+		return "verified"
+	case "rejected", "failed", "declined":
+		return "rejected"
+	case "requires_review", "action_required":
+		return "requires_review"
+	case "reverification_required":
+		return "reverification_required"
+	case "in_progress":
+		return "in_progress"
+	default:
+		return "pending"
+	}
 }
 
 func (c *Client) get(ctx context.Context, path string, destination any) error {

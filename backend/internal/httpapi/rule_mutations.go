@@ -26,6 +26,7 @@ type ruleMutationRequest struct {
 	PercentageBPS   *int64  `json:"percentageBps"`
 	Priority        *int    `json:"priority"`
 	IsActive        *bool   `json:"isActive"`
+	Status          *string `json:"status"`
 }
 
 type persistedRule struct {
@@ -38,6 +39,7 @@ type persistedRule struct {
 	PercentageBPS   *int64
 	Priority        int
 	IsActive        bool
+	Status          string
 }
 
 func (s *Server) createRule(w http.ResponseWriter, r *http.Request) {
@@ -79,12 +81,12 @@ func (s *Server) createRule(w http.ResponseWriter, r *http.Request) {
 	err = tx.QueryRow(r.Context(), `
 		INSERT INTO allocation_rules (
 			user_id, name, destination_type, beneficiary_id, savings_wallet_id,
-			rule_type, fixed_amount_kobo, percentage_bps, priority, is_active
+			rule_type, fixed_amount_kobo, percentage_bps, priority, is_active, status
 		)
-		VALUES ($1, $2, $3, NULLIF($4, '')::uuid, NULLIF($5, '')::uuid, $6, $7, $8, $9, $10)
+		VALUES ($1, $2, $3, NULLIF($4, '')::uuid, NULLIF($5, '')::uuid, $6, $7, $8, $9, $10, $11)
 		RETURNING id::text`,
 		userID, rule.Name, rule.DestinationType, rule.BeneficiaryID, rule.SavingsWalletID,
-		rule.RuleType, rule.FixedAmountKobo, rule.PercentageBPS, rule.Priority, rule.IsActive,
+		rule.RuleType, rule.FixedAmountKobo, rule.PercentageBPS, rule.Priority, rule.IsActive, rule.Status,
 	).Scan(&ruleID)
 	if err != nil {
 		s.writeRuleDatabaseError(w, "allocation_rule_create_failed", "Unable to create allocation rule", err)
@@ -130,14 +132,15 @@ func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
 	var currentFixed, currentBPS pgtype.Int8
 	err = tx.QueryRow(r.Context(), `
 		SELECT name, destination_type, beneficiary_id::text, savings_wallet_id::text,
-		       rule_type, fixed_amount_kobo, percentage_bps, priority, is_active
+		       rule_type, fixed_amount_kobo, percentage_bps, priority, is_active,
+		       COALESCE(status, CASE WHEN is_active THEN 'active' ELSE 'paused' END)
 		FROM allocation_rules
 		WHERE id = $1 AND user_id = $2
 		FOR UPDATE`,
 		id, userID,
 	).Scan(
 		&current.Name, &current.DestinationType, &currentBeneficiaryID, &currentSavingsWalletID,
-		&current.RuleType, &currentFixed, &currentBPS, &current.Priority, &current.IsActive,
+		&current.RuleType, &currentFixed, &currentBPS, &current.Priority, &current.IsActive, &current.Status,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Rule not found"})
@@ -182,10 +185,10 @@ func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
 		SET name = $1, destination_type = $2,
 		    beneficiary_id = NULLIF($3, '')::uuid, savings_wallet_id = NULLIF($4, '')::uuid,
 		    rule_type = $5, fixed_amount_kobo = $6, percentage_bps = $7,
-		    priority = $8, is_active = $9, updated_at = NOW()
-		WHERE id = $10 AND user_id = $11`,
+		    priority = $8, is_active = $9, status = $10, updated_at = NOW()
+		WHERE id = $11 AND user_id = $12`,
 		next.Name, next.DestinationType, next.BeneficiaryID, next.SavingsWalletID,
-		next.RuleType, next.FixedAmountKobo, next.PercentageBPS, next.Priority, next.IsActive, id, userID,
+		next.RuleType, next.FixedAmountKobo, next.PercentageBPS, next.Priority, next.IsActive, next.Status, id, userID,
 	)
 	if err != nil {
 		s.writeRuleDatabaseError(w, "allocation_rule_update_failed", "Unable to update allocation rule", err)
@@ -223,7 +226,7 @@ func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func newRule(input ruleMutationRequest) (persistedRule, error) {
-	rule := persistedRule{Priority: 1, IsActive: true}
+	rule := persistedRule{Priority: 1, IsActive: true, Status: "active"}
 	if input.Name == nil || input.DestinationType == nil || input.RuleType == nil {
 		return rule, errors.New("Name, destination type, and rule type are required")
 	}
@@ -233,8 +236,16 @@ func newRule(input ruleMutationRequest) (persistedRule, error) {
 	if input.Priority != nil {
 		rule.Priority = *input.Priority
 	}
-	if input.IsActive != nil {
+	if input.Status != nil {
+		rule.Status = strings.ToLower(strings.TrimSpace(*input.Status))
+		rule.IsActive = rule.Status == "active"
+	} else if input.IsActive != nil {
 		rule.IsActive = *input.IsActive
+		if rule.IsActive {
+			rule.Status = "active"
+		} else {
+			rule.Status = "paused"
+		}
 	}
 	if input.BeneficiaryID != nil {
 		rule.BeneficiaryID = strings.TrimSpace(*input.BeneficiaryID)
@@ -264,8 +275,16 @@ func mergeRule(input ruleMutationRequest, current persistedRule) (persistedRule,
 	if input.Priority != nil {
 		next.Priority = *input.Priority
 	}
-	if input.IsActive != nil {
+	if input.Status != nil {
+		next.Status = strings.ToLower(strings.TrimSpace(*input.Status))
+		next.IsActive = next.Status == "active"
+	} else if input.IsActive != nil {
 		next.IsActive = *input.IsActive
+		if next.IsActive {
+			next.Status = "active"
+		} else {
+			next.Status = "paused"
+		}
 	}
 
 	if next.DestinationType != current.DestinationType {
@@ -310,6 +329,9 @@ func validatePersistedRule(rule persistedRule) error {
 	}
 	if rule.Priority < 1 || rule.Priority > 10 {
 		return errors.New("Priority must be between 1 and 10")
+	}
+	if rule.Status != "active" && rule.Status != "paused" && rule.Status != "draft" {
+		return errors.New("Rule status must be active, paused, or draft")
 	}
 	if rule.RuleType == "fixed" {
 		if rule.FixedAmountKobo == nil || *rule.FixedAmountKobo < 1 || *rule.FixedAmountKobo > maxRuleAmountKobo || rule.PercentageBPS != nil {
@@ -414,7 +436,7 @@ func checkRuleDestinationAvailable(r *http.Request, tx pgx.Tx, userID string, ru
 }
 
 func checkPercentageLimit(r *http.Request, tx pgx.Tx, userID, excludingID string, rule persistedRule) error {
-	if !rule.IsActive || rule.RuleType != "percentage" {
+	if !rule.IsActive || rule.Status != "active" || rule.RuleType != "percentage" {
 		return nil
 	}
 	var current int64
@@ -423,14 +445,14 @@ func checkPercentageLimit(r *http.Request, tx pgx.Tx, userID, excludingID string
 		err = tx.QueryRow(r.Context(), `
 			SELECT COALESCE(SUM(percentage_bps), 0)::bigint
 			FROM allocation_rules
-			WHERE user_id = $1 AND is_active AND rule_type = 'percentage'`,
+			WHERE user_id = $1 AND is_active AND COALESCE(status, 'active') = 'active' AND rule_type = 'percentage'`,
 			userID,
 		).Scan(&current)
 	} else {
 		err = tx.QueryRow(r.Context(), `
 			SELECT COALESCE(SUM(percentage_bps), 0)::bigint
 			FROM allocation_rules
-			WHERE user_id = $1 AND is_active AND rule_type = 'percentage' AND id <> $2`,
+			WHERE user_id = $1 AND is_active AND COALESCE(status, 'active') = 'active' AND rule_type = 'percentage' AND id <> $2`,
 			userID, excludingID,
 		).Scan(&current)
 	}

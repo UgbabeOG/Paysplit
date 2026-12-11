@@ -94,6 +94,109 @@ func TestResolutionNetworkErrorsDoNotExposeAccountNumber(t *testing.T) {
 	}
 }
 
+func TestCreateDedicatedAccountAndFallback(t *testing.T) {
+	assignCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dedicated_account/assign":
+			assignCalls++
+			if assignCalls == 1 {
+				_, _ = w.Write([]byte(`{"status":true,"data":{"customer":{"customer_code":"CUS_1"},"dedicated_account":{"id":101,"account_number":"9900112233","account_name":"ADA OKAFOR","bank":{"name":"Wema Bank","slug":"wema-bank"}}}}`))
+				return
+			}
+			http.Error(w, `{"status":false,"message":"assign unavailable"}`, http.StatusBadRequest)
+		case "/customer":
+			_, _ = w.Write([]byte(`{"status":true,"data":{"customer_code":"CUS_FALLBACK"}}`))
+		case "/dedicated_account":
+			_, _ = w.Write([]byte(`{"status":true,"data":{"id":"202","account_number":"8800112233","account_name":"ADA FALLBACK","bank":{"name":"Titan Paystack","slug":"titan-paystack"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := testClient(server)
+	res, err := client.CreateDedicatedAccount(context.Background(), DedicatedAccountInput{
+		Email: "ada@example.com", FirstName: "Ada", LastName: "Okafor", Phone: "+2348000000000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.AccountNumber != "9900112233" || res.ProviderCustomerID != "CUS_1" || res.BankCode != "wema-bank" {
+		t.Fatalf("unexpected direct DVA result: %+v", res)
+	}
+
+	fallbackRes, err := client.CreateDedicatedAccount(context.Background(), DedicatedAccountInput{
+		Email: "ada2@example.com", FirstName: "Ada", LastName: "Fallback",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallbackRes.AccountNumber != "8800112233" || fallbackRes.ProviderCustomerID != "CUS_FALLBACK" {
+		t.Fatalf("unexpected fallback DVA result: %+v", fallbackRes)
+	}
+}
+
+func TestCreateTransferRecipientAndVerifyIncomingPayment(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/transferrecipient":
+			_, _ = w.Write([]byte(`{"status":true,"data":{"recipient_code":"RCP_123","details":{"account_name":"CHIDI NWOSU","bank_name":"GTBank"}}}`))
+		case "/transaction/verify/ref_salary_1":
+			_, _ = w.Write([]byte(`{"status":true,"data":{"status":"success","reference":"ref_salary_1","amount":60000000,"currency":"NGN","channel":"dedicated_nuban","authorization":{"receiver_bank_account_number":"9900112233","sender_name":"Acme Payroll","sender_bank":"Wema Bank"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := testClient(server)
+	rcp, err := client.CreateTransferRecipient(context.Background(), TransferRecipientInput{
+		Name: "Chidi Nwosu", AccountNumber: "0123456789", BankCode: "058",
+	})
+	if err != nil || rcp.RecipientCode != "RCP_123" || rcp.BankName != "GTBank" {
+		t.Fatalf("CreateTransferRecipient() = %+v, err=%v", rcp, err)
+	}
+
+	verified, err := client.VerifyIncomingPayment(context.Background(), "ref_salary_1")
+	if err != nil || verified.AmountKobo != 60000000 || verified.AccountNumber != "9900112233" || verified.Channel != "dedicated_nuban" {
+		t.Fatalf("VerifyIncomingPayment() = %+v, err=%v", verified, err)
+	}
+}
+
+func TestInitiateTransferMarksNetworkFailuresAsUncertainAndVerifyResolves(t *testing.T) {
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closed.Close()
+	_, err := testClient(closed).InitiateTransfer(context.Background(), InitiateTransferInput{
+		AmountKobo: 5000000, RecipientCode: "RCP_1", Reference: "tr_1", Reason: "Rent",
+	})
+	if err == nil || !IsUncertainError(err) {
+		t.Fatalf("expected uncertain APIError on transport failure, got %v", err)
+	}
+
+	verifyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/transfer/verify/tr_ok":
+			_, _ = w.Write([]byte(`{"status":true,"data":{"status":"success","reference":"tr_ok","transfer_code":"TRF_OK"}}`))
+		case "/transfer/verify/tr_fail":
+			_, _ = w.Write([]byte(`{"status":true,"data":{"status":"failed","reference":"tr_fail","transfer_code":"TRF_FAIL","reason":"Insufficient bank liquidity"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer verifyServer.Close()
+
+	vc := testClient(verifyServer)
+	okRes, err := vc.VerifyTransfer(context.Background(), "tr_ok")
+	if err != nil || okRes.Status != "successful" || okRes.TransferCode != "TRF_OK" {
+		t.Fatalf("VerifyTransfer(tr_ok) = %+v, err=%v", okRes, err)
+	}
+	failRes, err := vc.VerifyTransfer(context.Background(), "tr_fail")
+	if err != nil || failRes.Status != "failed" || !strings.Contains(failRes.FailureReason, "liquidity") {
+		t.Fatalf("VerifyTransfer(tr_fail) = %+v, err=%v", failRes, err)
+	}
+}
+
 func testClient(server *httptest.Server) *Client {
 	return &Client{
 		secretKey: "sk_test_example",
