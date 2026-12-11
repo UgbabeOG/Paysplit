@@ -921,8 +921,8 @@ func (s *Server) adminUpdateUserKYC(w http.ResponseWriter, r *http.Request) {
 	meta, _ := json.Marshal(map[string]string{"status": input.Status, "reason": reason})
 	_, _ = s.database.Exec(r.Context(), `
 		INSERT INTO audit_logs (user_id, actor_type, actor_email, action, resource_type, resource_id, metadata)
-		VALUES ($1, 'admin', $2, 'admin_kyc_updated', 'kyc_record', $1::text, $3::jsonb)`,
-		id, adm.Email, string(meta),
+		VALUES ($1, 'admin', $2, 'admin_kyc_updated', 'kyc_record', $4, $3::jsonb)`,
+		id, adm.Email, string(meta), id,
 	)
 
 	if input.Status == "verified" && s.splits != nil {

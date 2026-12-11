@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
+	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/dojah"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 )
 
@@ -185,5 +188,36 @@ func TestWebhooksAndRateLimiterFailClosed(t *testing.T) {
 	server.Handler().ServeHTTP(overRes, over)
 	if overRes.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 Too Many Requests after exhaustion, got %d", overRes.Code)
+	}
+}
+
+func TestTypedNilProviderClientsAreNotConfigured(t *testing.T) {
+	// Regression: a typed-nil *paystack.Client passed as the bankProvider
+	// interface must not report the provider as configured, and the webhook
+	// must fail closed with 503 instead of panicking on the nil client.
+	var nilPaystack *paystack.Client
+	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), nil, "", nil, nilPaystack)
+	server.ConfigureRuntime(RuntimeOptions{
+		SessionSecret: strings.Repeat("s", 40),
+		AppEnv:        "test",
+	})
+	var nilDojah *dojah.Client
+	server.ConfigureKYC(nilDojah, kystore.Secrets{})
+
+	healthReq := httptest.NewRequest(http.MethodGet, "/health", nil)
+	healthRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(healthRes, healthReq)
+	if healthRes.Code != http.StatusOK ||
+		!strings.Contains(healthRes.Body.String(), `"paystackConfigured":false`) ||
+		!strings.Contains(healthRes.Body.String(), `"dojahConfigured":false`) {
+		t.Fatalf("health = %d %q, want providers reported unconfigured", healthRes.Code, healthRes.Body.String())
+	}
+
+	webhookReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/payments", strings.NewReader(`{"event":"charge.success","data":{"reference":"ref_1"}}`))
+	webhookReq.Header.Set("x-paystack-signature", "bad_sig")
+	webhookRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(webhookRes, webhookReq)
+	if webhookRes.Code != http.StatusServiceUnavailable {
+		t.Fatalf("webhook with unconfigured provider = %d %q, want 503", webhookRes.Code, webhookRes.Body.String())
 	}
 }

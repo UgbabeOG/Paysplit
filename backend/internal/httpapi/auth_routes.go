@@ -82,11 +82,11 @@ func (s *Server) registerUser(w http.ResponseWriter, r *http.Request) {
 	err = tx.QueryRow(r.Context(), `
 		INSERT INTO users (
 			email, password_hash, first_name, last_name, phone, country,
-			email_verified, onboarding_completed, auth_provider, role
+			email_verified, onboarding_completed, auth_provider, auth_provider_id, role
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, FALSE, FALSE, 'local', 'user')
+		VALUES ($1, $2, $3, $4, $5, $6, FALSE, FALSE, 'local', $7, 'user')
 		RETURNING id::text, token_version`,
-		input.Email, passwordHash, input.FirstName, input.LastName, input.Phone, input.Country,
+		input.Email, passwordHash, input.FirstName, input.LastName, input.Phone, input.Country, "local:"+input.Email,
 	).Scan(&userID, &tokenVersion)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -129,18 +129,23 @@ func (s *Server) registerUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	verificationCode := security.GenerateNumericCode(6)
-	_, _ = tx.Exec(r.Context(), `
+	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO auth_tokens (user_id, token_type, token_hash, expires_at)
 		VALUES ($1, 'email_verification', $2, NOW() + INTERVAL '24 hours')`,
 		userID, security.Sha256Hex(verificationCode),
-	)
-	_, _ = tx.Exec(r.Context(), `
+	); err != nil {
+		s.logger.Error("register_verification_token_insert_failed", "error", err)
+	}
+	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO audit_logs (user_id, actor_type, actor_email, action, resource_type, resource_id, metadata)
-		VALUES ($1, 'user', $2, 'user_registered', 'user', $1::text, $3::jsonb)`,
-		userID, input.Email, fmt.Sprintf(`{"country":%q}`, input.Country),
-	)
+		VALUES ($1, 'user', $2, 'user_registered', 'user', $4, $3::jsonb)`,
+		userID, input.Email, fmt.Sprintf(`{"country":%q}`, input.Country), userID,
+	); err != nil {
+		s.logger.Error("register_audit_insert_failed", "error", err)
+	}
 
 	if err := tx.Commit(r.Context()); err != nil {
+		s.logger.Error("register_tx_commit_failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to complete registration"})
 		return
 	}
@@ -241,8 +246,8 @@ func (s *Server) loginUser(w http.ResponseWriter, r *http.Request) {
 
 	_, _ = s.database.Exec(r.Context(), `
 		INSERT INTO audit_logs (user_id, actor_type, actor_email, action, resource_type, resource_id, metadata)
-		VALUES ($1, 'user', $2, 'user_login', 'user', $1::text, '{}'::jsonb)`,
-		id, email,
+		VALUES ($1, 'user', $2, 'user_login', 'user', $3, '{}'::jsonb)`,
+		id, email, id,
 	)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -263,7 +268,7 @@ func (s *Server) logoutUser(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.database.Exec(r.Context(), `UPDATE users SET token_version = token_version + 1, updated_at = NOW() WHERE id = $1`, uid)
 	_, _ = s.database.Exec(r.Context(), `
 		INSERT INTO audit_logs (user_id, actor_type, action, resource_type, resource_id, metadata)
-		VALUES ($1, 'user', 'user_logout', 'user', $1::text, '{}'::jsonb)`, uid)
+		VALUES ($1, 'user', 'user_logout', 'user', $2, '{}'::jsonb)`, uid, uid)
 	writeJSON(w, http.StatusOK, map[string]bool{"loggedOut": true})
 }
 
@@ -305,7 +310,7 @@ func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.database.Exec(r.Context(), `UPDATE users SET email_verified = TRUE, updated_at = NOW() WHERE id = $1`, uid)
 	_, _ = s.database.Exec(r.Context(), `
 		INSERT INTO audit_logs (user_id, actor_type, action, resource_type, resource_id, metadata)
-		VALUES ($1, 'user', 'email_verified', 'user', $1::text, '{}'::jsonb)`, uid)
+		VALUES ($1, 'user', 'email_verified', 'user', $2, '{}'::jsonb)`, uid, uid)
 
 	writeJSON(w, http.StatusOK, map[string]bool{"emailVerified": true})
 }
@@ -461,7 +466,7 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.database.Exec(r.Context(), `UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = NOW() WHERE id = $2`, newHash, uid)
 	_, _ = s.database.Exec(r.Context(), `
 		INSERT INTO audit_logs (user_id, actor_type, action, resource_type, resource_id, metadata)
-		VALUES ($1, 'user', 'password_reset_completed', 'user', $1::text, '{}'::jsonb)`, uid)
+		VALUES ($1, 'user', 'password_reset_completed', 'user', $2, '{}'::jsonb)`, uid, uid)
 
 	var email string
 	if s.database.QueryRow(r.Context(), `SELECT email FROM users WHERE id = $1`, uid).Scan(&email) == nil && s.notifier != nil {
