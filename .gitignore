@@ -9,3 +9,5 @@ coverage/
 .paysplit-pgdata/
 .env
 .neon
+
+.vercel

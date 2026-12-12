@@ -80,6 +80,16 @@ npm run build
 docker build -t paysplit-api .
 ```
 
+## Deploy the frontend and API
+
+The production frontend is a static Vite site on Vercel; the Go API runs as a Docker web service on Render. The root `vercel.json` uses `vite build` directly, publishes `dist`, and routes SPA paths to `index.html`. The root `render.yaml` creates the API service and checks `/ready`.
+
+1. In Render, create a Blueprint from this repository and deploy `render.yaml`. Set the prompted secret values in Render's dashboard; use the production Clerk instance, a PostgreSQL connection string, Dojah sandbox credentials, a Paystack **test** secret, and Resend credentials. Render generates session, KYC encryption/HMAC, and admin secrets.
+2. The Render API service URL is `https://paysplit-api-ugbabeog.onrender.com`. Set the Vercel project's **Production** environment variable `VITE_API_BASE_URL` to that URL, then redeploy the `paysplit` project.
+3. The Blueprint allows the current Vercel production origin `https://paysplit-rosy.vercel.app`. If the frontend domain changes, update both `APP_URL` and `CORS_ORIGIN` on Render to the new origin and redeploy the API.
+
+`VITE_API_BASE_URL` is embedded into the frontend at build time. Do not put backend secrets in Vercel variables prefixed with `VITE_`; keep all provider and database secrets in Render. Vercel preview domains are not enabled for API access by default because the Go API enforces an exact single CORS origin.
+
 ## Documentation
 
 - **[Completion Criteria](./docs/completion-criteria.md)**
