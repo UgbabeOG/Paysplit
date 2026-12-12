@@ -34,6 +34,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "worker" {
+		if err := runWorker(); err != nil {
+			slog.Error("worker_exit", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("api_exit", "error", err)
 		os.Exit(1)
@@ -150,12 +157,16 @@ func run() error {
 		serverAPI.ConfigureKYC(dojahClient, kystore.Secrets{})
 	}
 
-	bgWorker := worker.New(pool, splitService, gateway, notifier, logger, cfg.WorkerInterval)
 	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		bgWorker.Run(ctx)
-	}()
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("PAYSPLIT_DISABLE_INLINE_WORKER")), "true") {
+		close(workerDone)
+	} else {
+		bgWorker := worker.New(pool, splitService, gateway, notifier, logger, cfg.WorkerInterval)
+		go func() {
+			defer close(workerDone)
+			bgWorker.Run(ctx)
+		}()
+	}
 
 	handler := serverAPI.Handler()
 	server := &http.Server{
@@ -186,6 +197,45 @@ func run() error {
 		return fmt.Errorf("gracefully shut down HTTP server: %w", err)
 	}
 	<-workerDone
+	return nil
+}
+
+func runWorker() error {
+	loadDotEnv()
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := database.Migrate(ctx, cfg.DatabaseURL); err != nil {
+		return err
+	}
+	pool, err := database.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	var paystackClient *paystack.Client
+	if cfg.PaystackKey != "" {
+		paystackClient, err = paystack.NewClient(cfg.PaystackKey)
+		if err != nil {
+			return fmt.Errorf("configure Paystack integration: %w", err)
+		}
+		paystackClient.SetWebhookSecret(cfg.PaystackWebhookSecret)
+	}
+	notifier := notifications.NewService(pool, cfg.ResendAPIKey, cfg.ResendFromEmail)
+	var gateway splits.PaymentGateway
+	if paystackClient != nil {
+		gateway = paystackClient
+	}
+	splitService := splits.NewService(pool, gateway, notifier, logger)
+	bgWorker := worker.New(pool, splitService, gateway, notifier, logger, cfg.WorkerInterval)
+	logger.Info("worker_started", "interval", cfg.WorkerInterval.String())
+	bgWorker.Run(ctx)
 	return nil
 }
 
