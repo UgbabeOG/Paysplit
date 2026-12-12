@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { ClerkProvider, useAuth as useClerkAuth, useUser as useClerkUser } from '@clerk/clerk-react';
+import { ClerkProvider, useAuth as useClerkAuth, useUser as useClerkUser } from "@clerk/react";
 import { apiFetch } from './api.ts';
 
 export interface AuthConfigResponse {

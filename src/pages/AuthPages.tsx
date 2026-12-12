@@ -11,7 +11,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { SignIn, SignUp } from '@clerk/clerk-react';
+import { SignIn, SignUp } from "@clerk/react";
 import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { nairaStringToKobo } from '../lib/format.ts';
