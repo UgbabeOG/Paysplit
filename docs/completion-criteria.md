@@ -8,7 +8,7 @@ This document defines the verifiable acceptance gates required to declare the **
 
 ### 1.1 Onboarding, Email Verification & KYC Eligibility
 - [x] **Registration & Email Verification:** Users register with email validation, country code, and password (`scrypt` / `Argon2id` verification support), access the dashboard post-registration, and receive clear prompts to complete email verification, profile setup, KYC, and salary account provisioning.
-- [x] **Verification Lifecycle & Routing:** Supports all 7 compliance statuses (`unverified`, `in_progress`, `pending`, `requires_review`, `verified`, `rejected`, `reverification_required`) with Nigerian (`BVN`, `NIN`, or `Both` via Dojah + confidence-threshold liveness) and International KYC document + liveness paths, surfacing provider result codes (`providerCode`) and rejection/action notes.
+- [x] **Verification Lifecycle & Routing:** Supports all 7 compliance statuses (`unverified`, `in_progress`, `pending`, `requires_review`, `verified`, `rejected`, `reverification_required`) with Nigerian NIN + hosted selfie/liveness verification via Ninja and International KYC document + liveness paths, surfacing provider result codes (`providerCode`) and rejection/action notes.
 - [x] **Strict Financial Gating:** Backend enforces `403 KYC_NOT_VERIFIED` across DVA provisioning, manual **Run Now** split execution, salary cycle processing, failed-transfer reversal, and Wallet-to-salary movements until KYC status is `verified`. Incoming payments received prior to KYC approval are held durably (`received`) without dropping or auto-splitting.
 
 ### 1.2 Virtual Salary Account & Expected Monthly Salary Date
@@ -40,7 +40,7 @@ This document defines the verifiable acceptance gates required to declare the **
 
 ## 2. Go Backend Migration Parity (`backend/`)
 
-- [x] **Complete Route & Contract Parity:** Every endpoint defined in `docs/api-documentation.md` (health/readiness, local auth + Clerk RS256 JWKS auth, profile/notifications/audit, salary profile & Paystack DVA, Nigeria/Intl KYC & Dojah webhook, banks & beneficiaries, multi-wallets & legacy `/savings` aliases, split rules & `run-now`, salary cycles/transactions/receipts/CSV/PDF statements, and admin portal) is implemented in `backend/internal/httpapi/`.
+- [x] **Complete Route & Contract Parity:** Every endpoint defined in `docs/api-documentation.md` (health/readiness, local auth + Clerk RS256 JWKS auth, profile/notifications/audit, salary profile & Paystack DVA, Nigeria/Intl KYC & Ninja status refresh, banks & beneficiaries, multi-wallets & legacy `/savings` aliases, split rules & `run-now`, salary cycles/transactions/receipts/CSV/PDF statements, and admin portal) is implemented in `backend/internal/httpapi/`.
 - [x] **SQL Schema Parity (`migrations/001`–`006`):** All Go SQL queries match PostgreSQL table names, column names, and `CHECK` constraints (`006_go_runtime_parity.up.sql` adds `users.role`, `auth_tokens`, `admin_test_runs`, and extended beneficiary categories; worker queries match `next_run_at` and `status = 'running'`).
 - [x] **Concurrent Worker Parity:** `backend/internal/worker` executes `FOR UPDATE SKIP LOCKED` job claims, stale 2-minute lease recovery, exponential backoff retries, uncertain Paystack transfer reconciliation (`unknown`, `processing`, `reconciliation_required`), and informational payday reminders.
 - [x] **Pure-Go PDF & Notification Parity:** `backend/internal/pdf` generates downloadable PDF receipts and account statements directly in Go; `backend/internal/notifications` dispatches Resend emails when configured and records in-app notifications safely otherwise.
@@ -58,7 +58,7 @@ This document defines the verifiable acceptance gates required to declare the **
 - [x] **Cryptographic Hygiene:**
   - PII encrypted at rest via AES-256-GCM (`internal/kyc`) with keyed HMAC-SHA256 blind indexes and masked API outputs.
   - Passwords hashed and verified via `scrypt` (`Go`) and `Argon2id`/`scrypt` (`Node`), verified with constant-time comparisons; JWT sessions checked against `token_version` on every request for instant revocation.
-  - Webhooks fail closed on missing or invalid signatures (`x-paystack-signature` SHA-512, `x-dojah-signature` SHA-256) using raw request bytes.
+  - Paystack webhooks fail closed on missing or invalid signatures (`x-paystack-signature` SHA-512) using raw request bytes.
   - Unknown JSON fields rejected on mutation payloads (`DisallowUnknownFields`), strict CORS allowlisting, security headers (`nosniff`, `DENY`, `no-referrer`, `no-store`), and rate limiting (`429`) on auth/webhook endpoints.
 
 ---
@@ -68,9 +68,9 @@ This document defines the verifiable acceptance gates required to declare the **
 All checks below must pass without error before submission or cutover:
 
 - [x] `gofmt -l backend migrations/embed.go` produces zero diff.
-- [x] `go test ./...` passes all unit packages (`allocations`, `auth`, `config`, `httpapi`, `kyc`, `ledger`, `providers/dojah`, `providers/paystack`).
+- [x] `go test ./...` passes all unit packages (`allocations`, `auth`, `config`, `httpapi`, `kyc`, `ledger`, `providers/ninja`, `providers/paystack`).
 - [x] `go vet ./...` and `go build ./backend/cmd/api` succeed cleanly.
-- [x] `npm test` (TypeScript/Express + financial integrity + Dojah provider tests) passes.
+- [x] `npm test` (TypeScript/Express + financial integrity + Ninja provider tests) passes.
 - [x] Frontend build (`npm run build` / `compile_applet`) and static lint (`npm run lint` / `lint_applet`) succeed cleanly.
 - [x] **Full PostgreSQL Integration Suite (2026-12-11):** `TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55432/paysplit_test go test ./backend/...` against a disposable live PostgreSQL 17.12 database — all packages pass, including `httpapi` integration tests (Clerk provisioning collisions, beneficiary/rule ownership and allocation limits, KYC encrypted/masked PII storage and fail-closed behavior without a verified provider, webhook/rate-limiter fail-closed, typed-nil provider clients not reported configured, and the local register → login → `/me` flow).
-- [ ] **Provider Sandbox Certification & Cutover Sign-off:** Supply live test credentials (`PAYSTACK_SECRET_KEY=sk_test_...`, `DOJAH_APP_ID`, `DOJAH_SECRET_KEY`, `RESEND_API_KEY`) to verify external DVA assignment, bank transfer verification/reconciliation, Dojah BVN/NIN + selfie checks, and email delivery before enabling production payouts. Locally verified without credentials (2026-12-11): all provider-dependent paths fail closed (`503`) and no provider-backed state is fabricated; certification itself remains pending user-supplied sandbox accounts.
+- [ ] **Provider Sandbox Certification & Cutover Sign-off:** Supply test credentials (`PAYSTACK_SECRET_KEY=sk_test_...`, `NINJA_API_KEY`, `NINJA_FLOW_ID`, `RESEND_API_KEY`) to verify external DVA assignment, bank transfer verification/reconciliation, Ninja-hosted NIN + selfie/liveness checks, and email delivery before enabling production payouts. Provider certification remains pending owner-provisioned sandbox accounts and confirmation against Ninja's official docs.

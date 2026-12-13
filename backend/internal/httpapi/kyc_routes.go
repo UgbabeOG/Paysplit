@@ -17,8 +17,7 @@ import (
 )
 
 var (
-	nigeriaIDPattern = regexp.MustCompile(`^\d{11}$`)
-	datePattern      = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	datePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 )
 
 type kycStatusResponse struct {
@@ -39,7 +38,7 @@ type kycStatusResponse struct {
 	RejectionReason         string     `json:"rejectionReason"`
 	VerifiedAt              *time.Time `json:"verifiedAt"`
 	UpdatedAt               time.Time  `json:"updatedAt"`
-	DojahConfigured         bool       `json:"dojahConfigured"`
+	NinjaConfigured         bool       `json:"ninjaConfigured"`
 }
 
 func (s *Server) getKYCStatus(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +57,7 @@ func (s *Server) getKYCStatus(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(k.dob, ''),
 		       COALESCE(k.liveness_status, 'not_started'),
 		       k.liveness_confidence,
-		       COALESCE(k.provider, 'dojah'),
+		       COALESCE(k.provider, 'ninja'),
 		       COALESCE(k.provider_reference, ''),
 		       COALESCE(k.rejection_reason, ''),
 		       k.verified_at,
@@ -84,7 +83,7 @@ func (s *Server) getKYCStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to load KYC status"})
 		return
 	}
-	status.DojahConfigured = s.dojah != nil
+	status.NinjaConfigured = s.ninja != nil && s.ninja.IsConfigured()
 	status.ProviderCodeExplanation = kystore.ExplainProviderCode(status.ProviderCode)
 	if livenessConfidence.Valid {
 		if value, err := livenessConfidence.Float64Value(); err == nil && value.Valid {
@@ -112,21 +111,30 @@ func (s *Server) initiateKYC(w http.ResponseWriter, r *http.Request) {
 	if !decodeLargeRequest(w, r, &input, 6<<20) {
 		return
 	}
-	if !s.kycSecretsOK {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Secure KYC storage is not configured"})
-		return
-	}
 	input.KYCRegion = strings.ToUpper(strings.TrimSpace(input.KYCRegion))
 	if input.KYCRegion == "" {
 		input.KYCRegion = "NG"
 	}
-	input.SelfieBase64 = strings.TrimSpace(input.SelfieBase64)
-	if len(input.SelfieBase64) < 50 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Live camera selfie capture is required"})
+
+	if input.KYCRegion == "INTL" {
+		s.initiateInternationalKYC(w, r, input)
 		return
 	}
-	if len(input.SelfieBase64) > 5<<20 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Liveness selfie is too large"})
+	if input.KYCRegion != "NG" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid KYC region"})
+		return
+	}
+	s.initiateNigeriaKYC(w, r, input)
+}
+
+func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request, input kycInitiateRequest) {
+	if !s.kycSecretsOK {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Secure KYC storage is not configured"})
+		return
+	}
+	input.SelfieBase64 = strings.TrimSpace(input.SelfieBase64)
+	if len(input.SelfieBase64) < 50 || len(input.SelfieBase64) > 5<<20 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A valid live camera selfie is required"})
 		return
 	}
 	cleanedSelfie := input.SelfieBase64
@@ -151,19 +159,6 @@ func (s *Server) initiateKYC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid date of birth"})
 		return
 	}
-
-	if input.KYCRegion == "INTL" {
-		s.initiateInternationalKYC(w, r, input)
-		return
-	}
-	if input.KYCRegion != "NG" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid KYC region"})
-		return
-	}
-	s.initiateNigeriaKYC(w, r, input)
-}
-
-func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request, input kycInitiateRequest) {
 	input.DocumentType = strings.TrimSpace(strings.ToLower(input.DocumentType))
 	input.DocumentNumber = strings.TrimSpace(input.DocumentNumber)
 	input.Country = strings.ToUpper(strings.TrimSpace(input.Country))
@@ -227,236 +222,169 @@ func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, input kycInitiateRequest) {
-	input.NIN = strings.TrimSpace(input.NIN)
-	input.BVN = strings.TrimSpace(input.BVN)
 	input.NGIDType = strings.ToLower(strings.TrimSpace(input.NGIDType))
 	if input.NGIDType == "" {
-		switch {
-		case input.NIN != "" && input.BVN != "":
-			input.NGIDType = "both"
-		case input.BVN != "":
-			input.NGIDType = "bvn"
-		case input.NIN != "":
-			input.NGIDType = "nin"
-		}
+		input.NGIDType = "nin"
 	}
-	if input.NGIDType != "bvn" && input.NGIDType != "nin" && input.NGIDType != "both" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Provide either a 11-digit BVN, 11-digit NIN, or both"})
+	if input.NGIDType != "nin" || strings.TrimSpace(input.NIN) != "" || strings.TrimSpace(input.BVN) != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Nigerian identity details must be entered securely in Ninja verification"})
 		return
 	}
-	if (input.NGIDType == "bvn" || input.NGIDType == "both") && !nigeriaIDPattern.MatchString(input.BVN) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "BVN must be exactly 11 digits"})
+	if s.ninja == nil || !s.ninja.IsConfigured() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Ninja KYC verification is not configured"})
 		return
-	}
-	if (input.NGIDType == "nin" || input.NGIDType == "both") && !nigeriaIDPattern.MatchString(input.NIN) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "NIN must be exactly 11 digits"})
-		return
-	}
-
-	ninMasked, bvnMasked := "", ""
-	ninEncrypted, bvnEncrypted := "", ""
-	ninHash, bvnHash := "", ""
-	var err error
-	if input.NIN != "" {
-		ninMasked = kystore.Mask(input.NIN)
-		ninEncrypted, err = s.kycSecrets.Encrypt(input.NIN)
-		if err != nil {
-			s.logger.Error("nin_encrypt_failed", "error", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to securely store KYC details"})
-			return
-		}
-		ninHash = s.kycSecrets.Fingerprint(input.NIN)
-	}
-	if input.BVN != "" {
-		bvnMasked = kystore.Mask(input.BVN)
-		bvnEncrypted, err = s.kycSecrets.Encrypt(input.BVN)
-		if err != nil {
-			s.logger.Error("bvn_encrypt_failed", "error", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to securely store KYC details"})
-			return
-		}
-		bvnHash = s.kycSecrets.Fingerprint(input.BVN)
 	}
 
 	uid := requestUserID(r)
-	initialStatus := "pending"
-	if s.dojah != nil {
-		initialStatus = "in_progress"
+	var firstName, lastName string
+	if err := s.database.QueryRow(r.Context(), `SELECT first_name, last_name FROM users WHERE id = $1`, uid).
+		Scan(&firstName, &lastName); err != nil {
+		s.logger.Error("ninja_kyc_user_read_failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to complete KYC submission"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	link, err := s.ninja.CreateVerificationLink(ctx, uid, firstName, lastName)
+	if err != nil {
+		s.logger.Error("ninja_kyc_link_create_failed", "error", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Unable to start Ninja identity verification"})
+		return
 	}
 	_, err = s.database.Exec(r.Context(), `
 		INSERT INTO kyc_records (
 			user_id, status, kyc_region, ng_id_type, nin_masked, nin_encrypted, nin_hash,
-			bvn_masked, bvn_encrypted, bvn_hash, dob, liveness_status, provider,
+			bvn_masked, bvn_encrypted, bvn_hash, dob, liveness_status, provider, provider_reference,
 			provider_code, rejection_reason
 		)
-		VALUES ($1, $2, 'NG', $3, $4, $5, $6, $7, $8, $9, $10, 'submitted', 'dojah', '', '')
+		VALUES ($1, 'in_progress', 'NG', 'nin', '', '', '', '', '', '', '', 'submitted', 'ninja', $2, 'PENDING', '')
 		ON CONFLICT (user_id) DO UPDATE SET
-			status = EXCLUDED.status,
+			status = 'in_progress',
 			kyc_region = 'NG',
-			ng_id_type = EXCLUDED.ng_id_type,
-			nin_masked = EXCLUDED.nin_masked,
-			nin_encrypted = EXCLUDED.nin_encrypted,
-			nin_hash = EXCLUDED.nin_hash,
-			bvn_masked = EXCLUDED.bvn_masked,
-			bvn_encrypted = EXCLUDED.bvn_encrypted,
-			bvn_hash = EXCLUDED.bvn_hash,
-			dob = EXCLUDED.dob,
+			ng_id_type = 'nin',
+			nin_masked = '',
+			nin_encrypted = '',
+			nin_hash = '',
+			bvn_masked = '',
+			bvn_encrypted = '',
+			bvn_hash = '',
+			dob = '',
 			liveness_status = 'submitted',
-			provider = 'dojah',
-			provider_code = '',
+			provider = 'ninja',
+			provider_reference = EXCLUDED.provider_reference,
+			provider_code = 'PENDING',
 			rejection_reason = '',
 			verified_at = NULL,
 			updated_at = NOW()`,
-		uid, initialStatus, input.NGIDType, ninMasked, ninEncrypted, ninHash,
-		bvnMasked, bvnEncrypted, bvnHash, input.DOB,
+		uid, link.ID,
 	)
 	if err != nil {
 		s.logger.Error("kyc_nigeria_store_failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to store KYC submission"})
 		return
 	}
-	if s.dojah == nil {
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"status": "pending", "kycRegion": "NG", "ngIdType": input.NGIDType,
-			"ninMasked": ninMasked, "bvnMasked": bvnMasked, "livenessStatus": "submitted",
-			"dojahConfigured": false,
-			"message":         "KYC details were stored as pending. Configure Dojah sandbox credentials or complete admin review before disbursement.",
-		})
-		return
-	}
-
-	userEmail, firstName, lastName := "", "", ""
-	if err := s.database.QueryRow(r.Context(), `SELECT email, first_name, last_name FROM users WHERE id = $1`, uid).
-		Scan(&userEmail, &firstName, &lastName); err != nil {
-		s.logger.Error("kyc_user_read_failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to complete KYC submission"})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-
-	status, livenessStatus, confidence, providerReference, providerCode, rejectionReason := "", "", (*float64)(nil), "", "", ""
-	switch input.NGIDType {
-	case "nin":
-		result, providerErr := s.dojah.VerifyNinWithSelfie(ctx, input.NIN, input.SelfieBase64, 85)
-		if providerErr != nil {
-			status, providerCode, rejectionReason = "requires_review", "TIMEOUT", "Dojah verification could not be confirmed"
-			livenessStatus = "submitted"
-		} else {
-			confidenceValue := result.Confidence
-			confidence = &confidenceValue
-			providerReference = result.ReferenceID
-			providerCode = result.ProviderCode
-			if result.Matched {
-				status, livenessStatus, rejectionReason = "verified", "passed", ""
-			} else if result.Confidence >= 65 {
-				status, livenessStatus, rejectionReason = "requires_review", "failed", "NIN selfie liveness requires additional review"
-			} else {
-				status, livenessStatus, rejectionReason = "rejected", "failed", "NIN selfie liveness verification failed"
-			}
-		}
-	case "bvn":
-		result, providerErr := s.dojah.VerifyBVNWithSelfie(ctx, input.BVN, input.SelfieBase64, 85)
-		if providerErr != nil {
-			status, providerCode, rejectionReason = "requires_review", "TIMEOUT", "Dojah verification could not be confirmed"
-			livenessStatus = "submitted"
-		} else {
-			confidenceValue := result.Confidence
-			confidence = &confidenceValue
-			providerReference = result.ReferenceID
-			providerCode = result.ProviderCode
-			if result.Matched {
-				status, livenessStatus, rejectionReason = "verified", "passed", ""
-			} else if result.Confidence >= 65 {
-				status, livenessStatus, rejectionReason = "requires_review", "failed", "BVN selfie liveness requires additional review"
-			} else {
-				status, livenessStatus, rejectionReason = "rejected", "failed", "BVN identity or liveness verification failed"
-			}
-		}
-	case "both":
-		bvnResult, bvnErr := s.dojah.VerifyBVN(ctx, input.BVN, firstName, lastName, input.DOB)
-		ninResult, ninErr := s.dojah.VerifyNinWithSelfie(ctx, input.NIN, input.SelfieBase64, 85)
-		if bvnErr != nil || ninErr != nil {
-			status, providerCode, rejectionReason = "requires_review", "TIMEOUT", "Dojah verification could not be confirmed"
-			livenessStatus = "submitted"
-		} else {
-			confidenceValue := ninResult.Confidence
-			confidence = &confidenceValue
-			providerReference = ninResult.ReferenceID
-			providerCode = "VERIFIED"
-			if bvnResult.Matched && ninResult.Matched {
-				status, livenessStatus, rejectionReason = "verified", "passed", ""
-			} else {
-				status = "requires_review"
-				livenessStatus = "failed"
-				rejectionReason = "BVN or NIN/selfie evidence requires additional review"
-				if !bvnResult.Matched {
-					providerCode = bvnResult.ProviderCode
-				} else {
-					providerCode = ninResult.ProviderCode
-				}
-			}
-		}
-	}
-
-	_, err = s.database.Exec(r.Context(), `
-		UPDATE kyc_records
-		SET status = $1,
-		    liveness_status = $2,
-		    liveness_confidence = $3,
-		    provider_reference = $4,
-		    provider_code = $5,
-		    rejection_reason = $6,
-		    verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE NULL END,
-		    updated_at = NOW()
-		WHERE user_id = $7`,
-		status, livenessStatus, confidence, providerReference, providerCode, rejectionReason, uid,
-	)
-	if err != nil {
-		s.logger.Error("kyc_provider_status_store_failed", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to store KYC provider result"})
-		return
-	}
-
-	if status == "verified" && s.splits != nil {
-		_ = s.splits.EnqueueHeldSalaryCycles(r.Context(), uid)
-	}
-	if s.notifier != nil && userEmail != "" {
-		cat := "kyc_submitted"
-		title := "KYC Verification Submitted"
-		msg := rejectionReason
-		if status == "verified" {
-			cat = "kyc_verified"
-			title = "Identity Verified"
-			msg = "Your identity and liveness verification passed. Your PaySplit salary collection and split features are unlocked."
-		} else if status == "rejected" {
-			cat = "kyc_rejected"
-			title = "Identity Verification Rejected"
-		}
-		_ = s.notifier.NotifyUser(r.Context(), notifications.NotifyInput{
-			UserID:   uid,
-			Email:    userEmail,
-			Category: cat,
-			Title:    title,
-			Message:  msg,
-		})
-	}
-
-	httpStatus := http.StatusOK
-	if status == "requires_review" {
-		httpStatus = http.StatusAccepted
-	}
-	writeJSON(w, httpStatus, map[string]any{
-		"status": status, "kycRegion": "NG", "ngIdType": input.NGIDType,
-		"ninMasked": ninMasked, "bvnMasked": bvnMasked, "livenessStatus": livenessStatus,
-		"livenessConfidence": confidence, "providerCode": providerCode,
-		"providerCodeExplanation": kystore.ExplainProviderCode(providerCode),
-		"rejectionReason":         rejectionReason,
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status": "in_progress", "kycRegion": "NG", "ngIdType": "nin",
+		"provider": "ninja", "providerReference": link.ID,
+		"verificationUrl": link.URL, "expiresAt": link.ExpiresAt,
+		"livenessStatus": "submitted",
+		"message":        "Continue verification securely on Ninja, then return here to refresh your status.",
 	})
 }
 
 func (s *Server) callbackKYC(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusNotImplemented, map[string]string{
-		"error": "Dojah verification status lookup is not enabled until a supported documented status endpoint is confirmed",
+	if s.ninja == nil || !s.ninja.IsConfigured() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Ninja KYC verification is not configured"})
+		return
+	}
+	uid := requestUserID(r)
+	var provider, reference string
+	if err := s.database.QueryRow(r.Context(), `
+		SELECT provider, COALESCE(provider_reference, '')
+		FROM kyc_records WHERE user_id = $1`,
+		uid,
+	).Scan(&provider, &reference); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No Ninja verification is available to refresh"})
+			return
+		}
+		s.logger.Error("ninja_kyc_status_read_failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to refresh KYC status"})
+		return
+	}
+	if provider != "ninja" || strings.TrimSpace(reference) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No Ninja verification is available to refresh"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	result, err := s.ninja.GetVerification(ctx, reference)
+	if err != nil {
+		s.logger.Error("ninja_kyc_status_fetch_failed", "error", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Ninja verification status could not be confirmed"})
+		return
+	}
+	if result.CustomerRef != uid {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Ninja verification reference did not match this account"})
+		return
+	}
+
+	status, livenessStatus, providerCode, rejectionReason := "in_progress", "submitted", "PENDING", ""
+	switch result.Status {
+	case "completed":
+		switch result.Outcome {
+		case "verified":
+			status, livenessStatus, providerCode = "verified", "passed", "VERIFIED"
+		case "review":
+			status, providerCode, rejectionReason = "requires_review", "REVIEW", "Ninja requires additional compliance review"
+		case "mismatch":
+			status, providerCode, rejectionReason = "rejected", "NIN_MISMATCH", "Identity details did not match the submitted NIN"
+		case "not_found":
+			status, providerCode, rejectionReason = "rejected", "INVALID_ID", "Ninja could not find this identity"
+		case "underage":
+			status, providerCode, rejectionReason = "rejected", "UNDERAGE", "The identity does not meet the minimum age requirement"
+		case "face_mismatch":
+			status, livenessStatus, providerCode, rejectionReason = "rejected", "failed", "FACE_MISMATCH", "Facial verification did not match"
+		case "liveness_failed":
+			status, livenessStatus, providerCode, rejectionReason = "rejected", "failed", "LIVENESS_FAILED", "Liveness verification did not pass"
+		default:
+			status, providerCode, rejectionReason = "requires_review", "MALFORMED_RESPONSE", "Ninja completed verification without a supported outcome"
+		}
+	case "failed", "cancelled", "expired":
+		status, providerCode, rejectionReason = "rejected", "VERIFICATION_INCOMPLETE", "Ninja verification was not completed"
+	}
+	var confidence any
+	if result.LivenessScore != nil {
+		confidence = *result.LivenessScore
+	}
+	commandTag, err := s.database.Exec(r.Context(), `
+		UPDATE kyc_records
+		SET status = $1,
+		    liveness_status = $2,
+		    liveness_confidence = $3,
+		    provider_code = $4,
+		    rejection_reason = $5,
+		    verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE NULL END,
+		    updated_at = NOW()
+		WHERE user_id = $6 AND provider = 'ninja' AND provider_reference = $7`,
+		status, livenessStatus, confidence, providerCode, rejectionReason, uid, reference,
+	)
+	if err != nil {
+		s.logger.Error("ninja_kyc_status_store_failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to store KYC verification status"})
+		return
+	}
+	if commandTag.RowsAffected() == 0 {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Ninja verification changed while status was being refreshed"})
+		return
+	}
+	if status == "verified" && s.splits != nil {
+		_ = s.splits.EnqueueHeldSalaryCycles(r.Context(), uid)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": status, "livenessStatus": livenessStatus,
+		"livenessConfidence": result.LivenessScore, "providerCode": providerCode,
+		"providerCodeExplanation": kystore.ExplainProviderCode(providerCode),
+		"rejectionReason":         rejectionReason,
 	})
 }

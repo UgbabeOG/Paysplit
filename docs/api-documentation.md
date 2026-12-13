@@ -5,7 +5,7 @@ Both the **Go REST API (`backend/internal/httpapi`)** and the transition **TypeS
 All authenticated user endpoints require `Authorization: Bearer <user_token>` (`role === 'user'` or Clerk RS256 token) with live `token_version` validation. Admin endpoints require an isolated `role === 'admin'` Bearer token issued by `/api/v1/admin/bootstrap` or `/api/v1/admin/login`. User JWTs are rejected on admin routes (`401`), and admin JWTs are rejected on user routes (`403`).
 
 ## Health & Config
-- `GET /health` — Process liveness and provider availability summary (`status`, `authMode`, `paystackConfigured`, `dojahConfigured`, `resendConfigured`)
+- `GET /health` — Process liveness and provider availability summary (`status`, `authMode`, `paystackConfigured`, `ninjaConfigured`, `resendConfigured`)
 - `GET /ready` — Database connectivity readiness check (`200 ready` or `503 not_ready`)
 - `GET /api/v1/auth/config` — Public runtime auth mode (`clerk` | `local`), Clerk publishable key (when configured), and provider flags
 
@@ -30,9 +30,9 @@ All authenticated user endpoints require `Authorization: Bearer <user_token>` (`
 - `POST /api/v1/collection-accounts/requery` — Requery DVA or verify an incoming Paystack `providerReference` (`channel === 'dedicated_nuban'`)
 
 ## Nigeria & International KYC
-- `GET /api/v1/kyc/status` — Masked KYC status across all 7 states (`unverified`, `in_progress`, `pending`, `requires_review`, `verified`, `rejected`, `reverification_required`), `ngIdType`, `providerCode`, and `livenessStatus`
-- `POST /api/v1/kyc/initiate` — Submit Nigeria KYC (`ngIdType: 'bvn' | 'nin' | 'both'`, `nin`, `bvn`, `dob`, `selfieBase64`) or International KYC (`country`, `documentType`, `documentNumber`, `dob`, `selfieBase64`)
-- `POST /api/v1/kyc/callback` — Query persisted KYC verification state
+- `GET /api/v1/kyc/status` — KYC status, provider reference, `providerCode`, and `livenessStatus`
+- `POST /api/v1/kyc/initiate` — For Nigeria, create a hosted Ninja NIN verification link (NIN and selfie are entered directly on Ninja); for International KYC, accept `country`, `documentType`, `documentNumber`, `dob`, and `selfieBase64`
+- `POST /api/v1/kyc/callback` — Authenticated server-side Ninja status refresh; only an explicit completed/verified result unlocks financial actions
 
 ## Beneficiaries, Internal Wallets & Allocation Rules
 - `GET /api/v1/banks` — Active Nigerian bank codes from Paystack
@@ -66,4 +66,3 @@ All authenticated user endpoints require `Authorization: Bearer <user_token>` (`
 - `GET /api/v1/notifications`, `POST /api/v1/notifications/{id}/read`, `PUT /api/v1/notifications/{id}/read`, `POST /api/v1/notifications/read-all`, `PUT /api/v1/notifications/read-all`
 - `GET /api/v1/audit-logs` — User/admin audit events
 - `POST /api/v1/webhooks/payments` — Signed Paystack webhook (`x-paystack-signature` HMAC-SHA512)
-- `POST /api/v1/webhooks/kyc` — Signed Dojah webhook (`x-dojah-signature` HMAC-SHA256)

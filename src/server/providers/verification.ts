@@ -1,4 +1,4 @@
-import { DojahKycProvider } from './dojah.ts';
+import { NinjaKycProvider } from './ninja.ts';
 import { ProviderApiError } from './types.ts';
 
 export type KycRegion = 'NG' | 'INTL';
@@ -16,11 +16,10 @@ export interface StartKycInput {
   region: KycRegion;
   firstName: string;
   lastName: string;
-  dob: string;
-  selfieBase64: string;
-  ngIdType?: 'bvn' | 'nin' | 'both';
-  bvn?: string;
-  nin?: string;
+  customerRef?: string;
+  dob?: string;
+  selfieBase64?: string;
+  ngIdType?: 'nin';
   documentType?: 'passport' | 'national_id' | 'drivers_license';
   documentNumber?: string;
   country?: string;
@@ -36,11 +35,16 @@ export interface VerificationStartResult {
   providerCode: string;
   rejectionReason: string;
   deferredToReview: boolean;
+  verificationUrl?: string;
 }
 
 export interface VerificationStatusResult {
   status: CanonicalKycStatus;
   providerStatus: string;
+  providerCode?: string;
+  rejectionReason?: string;
+  livenessStatus?: 'submitted' | 'passed' | 'failed';
+  livenessConfidence?: number | null;
 }
 
 export interface VerificationProvider {
@@ -48,7 +52,7 @@ export interface VerificationProvider {
   readonly region: KycRegion;
   isConfigured(): boolean;
   startKyc(input: StartKycInput): Promise<VerificationStartResult>;
-  getStatus(reference: string): Promise<VerificationStatusResult>;
+  getStatus(reference: string, customerRef?: string): Promise<VerificationStatusResult>;
   verifyWebhookSignature(rawBody: Buffer | string, signatureHeader: string | undefined): boolean;
   parseWebhookStatus(rawStatus: string): CanonicalKycStatus;
 }
@@ -65,135 +69,106 @@ export function mapProviderStatusToCanonical(rawStatus: string): CanonicalKycSta
   return 'pending';
 }
 
-export class DojahVerificationAdapter implements VerificationProvider {
-  public readonly providerName = 'dojah';
+export class NinjaVerificationAdapter implements VerificationProvider {
+  public readonly providerName = 'ninja';
   public readonly region: KycRegion = 'NG';
 
-  constructor(private readonly dojah: DojahKycProvider) {}
+  constructor(private readonly ninja: NinjaKycProvider) {}
 
   public isConfigured(): boolean {
-    return this.dojah.isConfigured();
+    return this.ninja.isConfigured();
   }
 
   public async startKyc(input: StartKycInput): Promise<VerificationStartResult> {
-    if (!this.dojah.isConfigured()) {
-      return {
-        provider: 'dojah',
-        region: 'NG',
-        status: 'pending',
-        livenessStatus: 'submitted',
-        livenessConfidence: null,
-        providerReference: '',
-        providerCode: '',
-        rejectionReason: '',
-        deferredToReview: true,
-      };
-    }
-
-    const ngIdType = input.ngIdType ?? (input.bvn && input.nin ? 'both' : input.bvn ? 'bvn' : 'nin');
-    const bvn = (input.bvn || '').trim();
-    const nin = (input.nin || '').trim();
-
-    if (ngIdType === 'both') {
-      const bvnCheck = await this.dojah.verifyBvn({
-        bvn,
-        firstName: input.firstName,
-        lastName: input.lastName,
-        dob: input.dob,
-      });
-      const ninSelfieCheck = await this.dojah.verifyNinWithSelfie({
-        nin,
-        selfieBase64: input.selfieBase64,
-        threshold: 85,
-      });
-      const verified = bvnCheck.matched && ninSelfieCheck.matched;
-      const status: CanonicalKycStatus = verified
-        ? 'verified'
-        : bvnCheck.matched || ninSelfieCheck.confidence >= 65
-          ? 'requires_review'
-          : 'rejected';
-      return {
-        provider: 'dojah',
-        region: 'NG',
-        status,
-        livenessStatus: ninSelfieCheck.matched ? 'passed' : 'failed',
-        livenessConfidence: ninSelfieCheck.confidence,
-        providerReference: ninSelfieCheck.referenceId || bvnCheck.referenceId,
-        providerCode: verified ? 'VERIFIED' : !bvnCheck.matched ? bvnCheck.providerCode : ninSelfieCheck.providerCode,
-        rejectionReason: verified
-          ? ''
-          : !bvnCheck.matched
-            ? 'BVN name/date-of-birth record did not match user profile.'
-            : 'Selfie liveness match confidence fell below verification threshold.',
-        deferredToReview: false,
-      };
-    }
-
-    if (ngIdType === 'nin') {
-      const ninSelfieCheck = await this.dojah.verifyNinWithSelfie({
-        nin,
-        selfieBase64: input.selfieBase64,
-        threshold: 85,
-      });
-      const status: CanonicalKycStatus = ninSelfieCheck.matched
-        ? 'verified'
-        : ninSelfieCheck.confidence >= 65
-          ? 'requires_review'
-          : 'rejected';
-      return {
-        provider: 'dojah',
-        region: 'NG',
-        status,
-        livenessStatus: ninSelfieCheck.matched ? 'passed' : 'failed',
-        livenessConfidence: ninSelfieCheck.confidence,
-        providerReference: ninSelfieCheck.referenceId,
-        providerCode: ninSelfieCheck.providerCode,
-        rejectionReason: ninSelfieCheck.matched
-          ? ''
-          : 'NIN selfie liveness check fell below verification threshold.',
-        deferredToReview: false,
-      };
-    }
-
-    const bvnSelfieCheck = await this.dojah.verifyBvnWithSelfie({
-      bvn,
+    const link = await this.ninja.createVerificationLink({
+      customerRef: input.customerRef || '',
       firstName: input.firstName,
       lastName: input.lastName,
-      dob: input.dob,
-      selfieBase64: input.selfieBase64,
     });
-    const status: CanonicalKycStatus = bvnSelfieCheck.matched
-      ? 'verified'
-      : bvnSelfieCheck.providerCode === 'BVN_MISMATCH'
-        ? 'requires_review'
-        : 'rejected';
     return {
-      provider: 'dojah',
+      provider: 'ninja',
       region: 'NG',
-      status,
-      livenessStatus: bvnSelfieCheck.matched ? 'passed' : 'failed',
-      livenessConfidence: bvnSelfieCheck.confidence,
-      providerReference: bvnSelfieCheck.referenceId,
-      providerCode: bvnSelfieCheck.providerCode,
-      rejectionReason: bvnSelfieCheck.matched
-        ? ''
-        : bvnSelfieCheck.providerCode === 'BVN_MISMATCH'
-          ? 'BVN name/date-of-birth record did not match user profile.'
-          : 'BVN identity or liveness verification failed.',
+      status: 'in_progress',
+      livenessStatus: 'submitted',
+      livenessConfidence: null,
+      providerReference: link.id,
+      providerCode: 'PENDING',
+      rejectionReason: '',
       deferredToReview: false,
+      verificationUrl: link.url,
     };
   }
 
-  public async getStatus(reference: string): Promise<VerificationStatusResult> {
-    const statusResult = await this.dojah.getVerificationStatus(reference);
+  public async getStatus(reference: string, customerRef = ''): Promise<VerificationStatusResult> {
+    const result = await this.ninja.getVerification(reference);
+    if (!customerRef || result.customer_ref !== customerRef) {
+      throw new ProviderApiError('ninja', 502, 'Ninja verification reference did not match this account.');
+    }
+    let status: CanonicalKycStatus = 'in_progress';
+    let providerCode = 'PENDING';
+    let rejectionReason = '';
+    let livenessStatus: 'submitted' | 'passed' | 'failed' = 'submitted';
+    if (result.status === 'completed') {
+      switch (result.outcome) {
+        case 'verified':
+          status = 'verified';
+          providerCode = 'VERIFIED';
+          livenessStatus = 'passed';
+          break;
+        case 'review':
+          status = 'requires_review';
+          providerCode = 'REVIEW';
+          rejectionReason = 'Ninja requires additional compliance review.';
+          break;
+        case 'mismatch':
+          status = 'rejected';
+          providerCode = 'NIN_MISMATCH';
+          rejectionReason = 'Identity details did not match the submitted NIN.';
+          break;
+        case 'not_found':
+          status = 'rejected';
+          providerCode = 'INVALID_ID';
+          rejectionReason = 'Ninja could not find this identity.';
+          break;
+        case 'underage':
+          status = 'rejected';
+          providerCode = 'UNDERAGE';
+          rejectionReason = 'The identity does not meet the minimum age requirement.';
+          break;
+        case 'face_mismatch':
+          status = 'rejected';
+          providerCode = 'FACE_MISMATCH';
+          rejectionReason = 'Facial verification did not match.';
+          livenessStatus = 'failed';
+          break;
+        case 'liveness_failed':
+          status = 'rejected';
+          providerCode = 'LIVENESS_FAILED';
+          rejectionReason = 'Liveness verification did not pass.';
+          livenessStatus = 'failed';
+          break;
+        default:
+          status = 'requires_review';
+          providerCode = 'MALFORMED_RESPONSE';
+          rejectionReason = 'Ninja completed verification without a supported outcome.';
+      }
+    } else if (['failed', 'cancelled', 'expired'].includes(result.status)) {
+      status = 'rejected';
+      providerCode = 'VERIFICATION_INCOMPLETE';
+      rejectionReason = 'Ninja verification was not completed.';
+    }
     return {
-      status: mapProviderStatusToCanonical(statusResult.status),
-      providerStatus: statusResult.status,
+      status,
+      providerStatus: result.status,
+      providerCode,
+      rejectionReason,
+      livenessStatus,
+      livenessConfidence: result.liveness_score ?? null,
     };
   }
 
-  public verifyWebhookSignature(rawBody: Buffer | string, signatureHeader: string | undefined): boolean {
-    return this.dojah.verifyWebhookSignature(rawBody, signatureHeader);
+  public verifyWebhookSignature(): boolean {
+    return false;
   }
 
   public parseWebhookStatus(rawStatus: string): CanonicalKycStatus {
@@ -247,9 +222,9 @@ export class IntlVerificationAdapter implements VerificationProvider {
 export class VerificationRegionRouter {
   private readonly providers: Record<KycRegion, VerificationProvider>;
 
-  constructor(dojahProvider: DojahKycProvider, intlProvider?: VerificationProvider) {
+  constructor(ninjaProvider: NinjaKycProvider, intlProvider?: VerificationProvider) {
     this.providers = {
-      NG: new DojahVerificationAdapter(dojahProvider),
+      NG: new NinjaVerificationAdapter(ninjaProvider),
       INTL: intlProvider ?? new IntlVerificationAdapter(),
     };
   }

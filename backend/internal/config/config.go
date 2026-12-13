@@ -23,10 +23,9 @@ type Config struct {
 	ClerkJWKSURL          string
 	ClerkAudience         string
 	ClerkPublishableKey   string
-	DojahAppID            string
-	DojahSecretKey        string
-	DojahWebhookSecret    string
-	DojahBaseURL          string
+	NinjaAPIKey           string
+	NinjaFlowID           string
+	NinjaBaseURL          string
 	PaystackKey           string
 	PaystackWebhookSecret string
 	KYCEncryptionKey      string
@@ -56,9 +55,17 @@ func Load() (Config, error) {
 	}
 
 	sessionSecret := strings.TrimSpace(os.Getenv("SESSION_SECRET"))
+	appEnv := value("APP_ENV", "development")
+	ninjaBaseURL := strings.TrimSpace(os.Getenv("NINJA_BASE_URL"))
+	if ninjaBaseURL == "" {
+		ninjaBaseURL = "https://api.sandbox.ninja.boucloud.io"
+		if appEnv == "production" {
+			ninjaBaseURL = "https://api.ninja.boucloud.io"
+		}
+	}
 
 	cfg := Config{
-		AppEnv:                value("APP_ENV", "development"),
+		AppEnv:                appEnv,
 		Port:                  value("PORT", "8080"),
 		DatabaseURL:           strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		CORSOrigin:            value("CORS_ORIGIN", "http://localhost:3000"),
@@ -68,10 +75,9 @@ func Load() (Config, error) {
 		ClerkJWKSURL:          strings.TrimSpace(os.Getenv("CLERK_JWKS_URL")),
 		ClerkAudience:         strings.TrimSpace(os.Getenv("CLERK_AUDIENCE")),
 		ClerkPublishableKey:   strings.TrimSpace(os.Getenv("VITE_CLERK_PUBLISHABLE_KEY")),
-		DojahAppID:            strings.TrimSpace(os.Getenv("DOJAH_APP_ID")),
-		DojahSecretKey:        strings.TrimSpace(os.Getenv("DOJAH_SECRET_KEY")),
-		DojahWebhookSecret:    strings.TrimSpace(os.Getenv("DOJAH_WEBHOOK_SECRET")),
-		DojahBaseURL:          value("DOJAH_BASE_URL", "https://sandbox.dojah.io"),
+		NinjaAPIKey:           strings.TrimSpace(os.Getenv("NINJA_API_KEY")),
+		NinjaFlowID:           strings.TrimSpace(os.Getenv("NINJA_FLOW_ID")),
+		NinjaBaseURL:          ninjaBaseURL,
 		PaystackKey:           paystackKey,
 		PaystackWebhookSecret: paystackWebhook,
 		KYCEncryptionKey:      strings.TrimSpace(os.Getenv("KYC_ENCRYPTION_KEY")),
@@ -119,9 +125,8 @@ func Load() (Config, error) {
 			"CLERK_JWKS_URL":             cfg.ClerkJWKSURL,
 			"CLERK_SECRET_KEY":           cfg.ClerkSecretKey,
 			"VITE_CLERK_PUBLISHABLE_KEY": cfg.ClerkPublishableKey,
-			"DOJAH_APP_ID":               cfg.DojahAppID,
-			"DOJAH_SECRET_KEY":           cfg.DojahSecretKey,
-			"DOJAH_WEBHOOK_SECRET":       cfg.DojahWebhookSecret,
+			"NINJA_API_KEY":              cfg.NinjaAPIKey,
+			"NINJA_FLOW_ID":              cfg.NinjaFlowID,
 			"PAYSTACK_SECRET_KEY":        cfg.PaystackKey,
 			"KYC_ENCRYPTION_KEY":         cfg.KYCEncryptionKey,
 			"KYC_HMAC_KEY":               cfg.KYCHMACKey,
@@ -146,8 +151,8 @@ func Load() (Config, error) {
 		if !isHTTPSURL(cfg.ClerkIssuer) || !isHTTPSURL(cfg.ClerkJWKSURL) {
 			return Config{}, fmt.Errorf("CLERK_ISSUER and CLERK_JWKS_URL must be HTTPS URLs in production")
 		}
-		if !isHTTPSURL(cfg.DojahBaseURL) {
-			return Config{}, fmt.Errorf("DOJAH_BASE_URL must be an HTTPS URL in production")
+		if !isLiveNinjaURL(cfg.NinjaBaseURL) {
+			return Config{}, fmt.Errorf("NINJA_BASE_URL must use the live Ninja HTTPS endpoint in production")
 		}
 		if key, ok := decodeKey(cfg.KYCEncryptionKey); !ok || len(key) != 32 {
 			return Config{}, fmt.Errorf("KYC_ENCRYPTION_KEY must be 32 bytes encoded as hex or base64")
@@ -175,6 +180,12 @@ func Load() (Config, error) {
 func isHTTPSURL(raw string) bool {
 	parsed, err := url.ParseRequestURI(raw)
 	return err == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil
+}
+
+func isLiveNinjaURL(raw string) bool {
+	parsed, err := url.ParseRequestURI(raw)
+	return err == nil && parsed.Scheme == "https" && parsed.Host == "api.ninja.boucloud.io" &&
+		parsed.User == nil && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == ""
 }
 
 func decodeKey(raw string) ([]byte, bool) {

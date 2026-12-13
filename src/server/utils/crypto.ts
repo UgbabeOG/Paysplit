@@ -12,8 +12,8 @@ export function assertProductionSecrets(): void {
   const required = [
     'DATABASE_URL',
     'CLERK_SECRET_KEY',
-    'DOJAH_APP_ID',
-    'DOJAH_SECRET_KEY',
+    'NINJA_API_KEY',
+    'NINJA_FLOW_ID',
     'PAYSTACK_SECRET_KEY',
     'RESEND_API_KEY',
     'ADMIN_PASSCODE',

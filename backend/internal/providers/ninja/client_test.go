@@ -1,0 +1,142 @@
+package ninja
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCreateVerificationLinkValidatesFlowAndProviderLink(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Authorization") != "Bearer sk_test" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		if r.Header.Get("Origin") != "" {
+			t.Errorf("server-side request unexpectedly sent Origin")
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/flows":
+			_, _ = w.Write([]byte(`[{
+				"id":"vf_test1","status":"active","sandbox":false,"id_types":["nin"],
+				"rules":{"fields":[
+					{"field":"first_name","match":"exact_ci","source":"business","required":true},
+					{"field":"last_name","match":"exact","source":"business","required":true}
+				]},
+				"selfie_required":true,"liveness_required":true,
+				"selfie_threshold":85,"liveness_threshold":90
+			}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/flows/vf_test1/links":
+			var payload struct {
+				CustomerName string            `json:"customer_name"`
+				CustomerRef  string            `json:"customer_ref"`
+				Values       map[string]string `json:"values"`
+				TTLHours     int               `json:"ttl_hours"`
+				SendEmail    bool              `json:"send_email"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.CustomerName != "Ada Okafor" || payload.CustomerRef != "user-1" ||
+				payload.Values["first_name"] != "Ada" || payload.Values["last_name"] != "Okafor" ||
+				payload.TTLHours != 24 || payload.SendEmail {
+				t.Errorf("unexpected link request payload: %+v", payload)
+			}
+			_, _ = w.Write([]byte(`{"id":"vs_test1","url":"https://www.ninja.ng/kyc/?t=opaque","sandbox":false,"expires_at":"2030-01-02T03:04:05Z"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewClient("sk_test", "vf_test1", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := client.CreateVerificationLink(context.Background(), "user-1", "Ada", "Okafor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.ID != "vs_test1" || link.URL != "https://www.ninja.ng/kyc/?t=opaque" ||
+		!link.ExpiresAt.Equal(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)) || calls != 2 {
+		t.Fatalf("CreateVerificationLink() = %+v, calls=%d", link, calls)
+	}
+}
+
+func TestCreateVerificationLinkRejectsUnsafeOrMisconfiguredFlow(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "flow without liveness",
+			body: `[{"id":"vf_test1","status":"active","id_types":["nin"],"rules":{"fields":[{"field":"first_name","match":"exact","source":"business","required":true},{"field":"last_name","match":"exact","source":"business","required":true}]},"selfie_required":true,"liveness_required":false,"selfie_threshold":85,"liveness_threshold":90}]`,
+		},
+		{
+			name: "external link",
+			body: `[{"id":"vf_test1","status":"active","id_types":["nin"],"rules":{"fields":[{"field":"first_name","match":"exact","source":"business","required":true},{"field":"last_name","match":"exact","source":"business","required":true}]},"selfie_required":true,"liveness_required":true,"selfie_threshold":85,"liveness_threshold":90}]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte(tt.body))
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":"vs_test1","url":"https://evil.example/kyc/?t=opaque","expires_at":"2030-01-02T03:04:05Z"}`))
+			}))
+			defer server.Close()
+			client, err := NewClient("sk_test", "vf_test1", server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.CreateVerificationLink(context.Background(), "user-1", "Ada", "Okafor")
+			if err == nil {
+				t.Fatal("unsafe or unsupported flow was accepted")
+			}
+		})
+	}
+}
+
+func TestGetVerificationValidatesReferenceAndOutcome(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/verifications/vs_test1" {
+			t.Fatalf("path = %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"id":"vs_test1","flow_id":"vf_test1","customer_ref":"user-1","status":"completed","outcome":"verified","face_score":96,"liveness_score":94}`))
+	}))
+	defer server.Close()
+	client, err := NewClient("sk_test", "vf_test1", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := client.GetVerification(context.Background(), "vs_test1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != "verified" || result.Status != "completed" ||
+		result.FaceScore == nil || *result.FaceScore != 96 ||
+		result.LivenessScore == nil || *result.LivenessScore != 94 {
+		t.Fatalf("GetVerification() = %+v", result)
+	}
+	if _, err := client.GetVerification(context.Background(), "vs_test1?x=1"); err == nil {
+		t.Fatal("invalid provider reference was accepted")
+	}
+}
+
+func TestNewClientRequiresCredentialsAndHTTPS(t *testing.T) {
+	if _, err := NewClient("", "vf_test1", ""); err != ErrNotConfigured {
+		t.Fatalf("NewClient() error = %v, want ErrNotConfigured", err)
+	}
+	if _, err := NewClient("sk_test", "vf_test1", "http://example.test"); err == nil ||
+		!strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("NewClient() error = %v, want HTTPS requirement", err)
+	}
+}
