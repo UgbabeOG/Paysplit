@@ -10,7 +10,7 @@
 | Money | `int64` kobo + PostgreSQL `BIGINT` | Avoids binary floating-point currency calculations. |
 | Logging | Go `log/slog` JSON handler | Structured standard-library logging without adding an external dependency. Sensitive request/provider data is excluded. |
 | Authentication | Clerk intended | Existing project uses Clerk packages. Go JWT/JWKS validation is not yet implemented; no fake authentication fallback is acceptable. |
-| KYC | Ninja hosted identity flow | Server-side link creation and status polling; confirm the public example's contract against official Ninja docs before production. |
+| KYC | Ninja hosted identity flow | Uses the official Hosted KYC API with server-side Secret Key auth, validated NIN/selfie/liveness flow, one-time hosted links, and server-side status polling; sandbox certification remains pending. |
 | Payments | Paystack test mode only pending review | Existing adapter must not imply general provider balance is segregated. Official docs were inaccessible during audit; live payouts are blocked until validated. |
 | Email | Resend intended | Existing dependency/legacy service; Go retryable notification worker is not implemented. |
 | Hosting | Vercel frontend, Render-compatible Go container, Neon-compatible PostgreSQL | Matches frontend/API/database separation and affordable managed services. No deployment has been performed. |
