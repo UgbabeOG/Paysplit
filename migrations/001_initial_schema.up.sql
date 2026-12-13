@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS kyc_records (
   dob TEXT NOT NULL DEFAULT '',
   liveness_status TEXT NOT NULL DEFAULT 'not_started' CHECK (liveness_status IN ('not_started', 'submitted', 'passed', 'failed')),
   liveness_confidence NUMERIC(5,2),
-  provider TEXT NOT NULL DEFAULT 'dojah',
+  provider TEXT NOT NULL DEFAULT 'ninja',
   provider_reference TEXT NOT NULL DEFAULT '',
   rejection_reason TEXT NOT NULL DEFAULT '',
   verified_at TIMESTAMPTZ,

@@ -41,7 +41,7 @@ interface KycStatusResponse {
   providerReference: string;
   rejectionReason: string;
   verifiedAt: string | null;
-  dojahConfigured: boolean;
+  ninjaConfigured: boolean;
 }
 
 const COUNTRY_OPTIONS = [
@@ -63,9 +63,6 @@ export function KycPage() {
   const [country, setCountry] = useState(user?.country || 'NG');
   const [phone, setPhone] = useState(user?.phone || '');
   const [kycRegion, setKycRegion] = useState<'NG' | 'INTL'>((user?.country || 'NG') === 'NG' ? 'NG' : 'INTL');
-  const [ngIdType, setNgIdType] = useState<'bvn' | 'nin'>('bvn');
-  const [nin, setNin] = useState('');
-  const [bvn, setBvn] = useState('');
   const [documentType, setDocumentType] = useState<'passport' | 'national_id' | 'drivers_license'>('passport');
   const [documentNumber, setDocumentNumber] = useState('');
   const [dob, setDob] = useState('');
@@ -74,6 +71,7 @@ export function KycPage() {
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [verificationUrl, setVerificationUrl] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [outcomeModal, setOutcomeModal] = useState<{
     status: string;
@@ -96,11 +94,6 @@ export function KycPage() {
     if (data) {
       if (data.country) setCountry(data.country);
       setKycRegion(data.kycRegion === 'INTL' ? 'INTL' : 'NG');
-      if (data.ngIdType === 'nin') {
-        setNgIdType('nin');
-      } else {
-        setNgIdType('bvn');
-      }
       if (data.dob) setDob(data.dob);
       if (data.status === 'verified') {
         setStep(3);
@@ -182,20 +175,11 @@ export function KycPage() {
   const handleValidateIdentityStep = (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    if (kycRegion === 'NG') {
-      if (ngIdType === 'bvn' && !/^\d{11}$/.test(bvn)) {
-        setFeedback({ type: 'error', text: 'BVN must be exactly 11 digits.' });
-        return;
-      }
-      if (ngIdType === 'nin' && !/^\d{11}$/.test(nin)) {
-        setFeedback({ type: 'error', text: 'NIN must be exactly 11 digits.' });
-        return;
-      }
-    } else if (documentNumber.trim().length < 4) {
+    if (kycRegion === 'INTL' && documentNumber.trim().length < 4) {
       setFeedback({ type: 'error', text: 'Enter a valid government ID or passport number.' });
       return;
     }
-    if (!dob) {
+    if (kycRegion === 'INTL' && !dob) {
       setFeedback({ type: 'error', text: 'Date of birth is required.' });
       return;
     }
@@ -204,7 +188,7 @@ export function KycPage() {
 
   const handleSubmitAllKyc = async () => {
     setFeedback(null);
-    if (!selfieDataUrl) {
+    if (kycRegion === 'INTL' && !selfieDataUrl) {
       setFeedback({ type: 'error', text: 'Capture a live camera selfie inside the oval frame before submitting.' });
       return;
     }
@@ -216,11 +200,7 @@ export function KycPage() {
         kycRegion === 'NG'
           ? {
               kycRegion: 'NG',
-              ngIdType,
-              nin: ngIdType === 'nin' ? nin : '',
-              bvn: ngIdType === 'bvn' ? bvn : '',
-              dob,
-              selfieBase64: selfieDataUrl,
+              ngIdType: 'nin',
             }
           : {
               kycRegion: 'INTL',
@@ -236,6 +216,7 @@ export function KycPage() {
         providerCode?: string;
         message?: string;
         rejectionReason?: string;
+        verificationUrl?: string;
       }>('/api/v1/kyc/initiate', {
         method: 'POST',
         token,
@@ -245,12 +226,20 @@ export function KycPage() {
       await queryClient.invalidateQueries({ queryKey: ['kyc-status'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
 
+      if (res.verificationUrl) {
+        setVerificationUrl(res.verificationUrl);
+        setFeedback({
+          type: 'success',
+          text: res.message || 'Ninja verification link created. Open it below to continue.',
+        });
+        return;
+      }
       setOutcomeModal({
         status: res.status,
         providerCode: res.providerCode,
         message:
           res.status === 'verified'
-            ? 'Your identity and facial liveness check have been approved. Collection accounts and salary disbursements are now unlocked.'
+            ? 'Your identity and liveness verification have been approved. Collection accounts and salary disbursements are now unlocked.'
             : res.message ||
               res.rejectionReason ||
               `Your submission status is ${res.status.replaceAll('_', ' ')}.`,
@@ -283,7 +272,7 @@ export function KycPage() {
   const stepsMeta = [
     { id: 1 as const, label: 'Profile Basics' },
     { id: 2 as const, label: 'Identity Verification' },
-    { id: 3 as const, label: 'Biometrics Liveness' },
+    { id: 3 as const, label: kycRegion === 'NG' ? 'Ninja Verification' : 'Biometrics Liveness' },
   ];
 
   return (
@@ -336,9 +325,13 @@ export function KycPage() {
               {data.kycRegion === 'NG' ? (
                 <>
                   <div>
-                    <div className="text-ink-3">BVN / NIN (Masked)</div>
+                    <div className="text-ink-3">NIN Verification</div>
                     <div className="font-mono font-medium text-ink">
-                      {data.bvnMasked || data.ninMasked || 'Not submitted'}
+                      {data.providerReference
+                        ? data.provider === 'ninja'
+                          ? 'Submitted securely on Ninja'
+                          : `Recorded by ${data.provider.toUpperCase()}`
+                        : 'Not submitted'}
                     </div>
                   </div>
                 </>
@@ -405,7 +398,7 @@ export function KycPage() {
                 </div>
 
                 <p className="text-xs text-ink-3 leading-relaxed">
-                  Identity numbers are encrypted with AES-256-GCM at rest and verified securely via provider sandbox checks.
+                  Nigerian identity numbers and biometrics are entered directly with Ninja, not stored by PaySplit.
                 </p>
               </div>
 
@@ -453,7 +446,7 @@ export function KycPage() {
                       <div>
                         <h2 className="text-xl font-bold text-ink">Profile Basics</h2>
                         <p className="mt-1 text-sm text-ink-3">
-                          Select your operating country and phone number for identity verification and account alerts.
+                          Select your operating country and phone number for verification updates and account alerts.
                         </p>
                       </div>
 
@@ -505,7 +498,7 @@ export function KycPage() {
                       <div>
                         <h2 className="text-xl font-bold text-ink">Select Verification Region</h2>
                         <p className="mt-1 text-sm text-ink-3">
-                          Provide government identification credentials matching your country track.
+                          Choose the verification route for your country.
                         </p>
                       </div>
 
@@ -521,7 +514,7 @@ export function KycPage() {
                         >
                           <div>
                             <div className="text-sm font-semibold text-ink">Nigeria Identity</div>
-                            <div className="text-xs text-ink-3 mt-0.5">BVN or NIN (Dojah)</div>
+                            <div className="text-xs text-ink-3 mt-0.5">NIN, selfie, and liveness (Ninja)</div>
                           </div>
                           <span
                             className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${
@@ -556,70 +549,11 @@ export function KycPage() {
                       </div>
 
                       {kycRegion === 'NG' ? (
-                        <div className="space-y-4">
-                          <div>
-                            <span className={labelCls}>Select Identity Verification Method *</span>
-                            <div className="mt-2 inline-flex rounded-lg border border-line p-1 bg-app">
-                              <button
-                                type="button"
-                                onClick={() => setNgIdType('bvn')}
-                                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                                  ngIdType === 'bvn' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3'
-                                }`}
-                              >
-                                Bank Verification Number (BVN)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setNgIdType('nin')}
-                                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                                  ngIdType === 'nin' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3'
-                                }`}
-                              >
-                                National ID (NIN)
-                              </button>
-                            </div>
-                          </div>
-
-                          {ngIdType === 'bvn' ? (
-                            <div>
-                              <label htmlFor="kyc-bvn" className={labelCls}>
-                                11-Digit BVN *
-                              </label>
-                              <input
-                                id="kyc-bvn"
-                                type="password"
-                                inputMode="numeric"
-                                maxLength={11}
-                                value={bvn}
-                                onChange={(e) => setBvn(e.target.value.replace(/\D/g, ''))}
-                                placeholder="22234918239"
-                                className={`${fieldCls} font-mono`}
-                              />
-                              <p className="mt-1.5 text-xs text-ink-3">
-                                Dial *565*0# on your registered mobile number to check BVN. Stored with AES-256-GCM encryption.
-                              </p>
-                            </div>
-                          ) : (
-                            <div>
-                              <label htmlFor="kyc-nin" className={labelCls}>
-                                11-Digit NIN *
-                              </label>
-                              <input
-                                id="kyc-nin"
-                                type="password"
-                                inputMode="numeric"
-                                maxLength={11}
-                                value={nin}
-                                onChange={(e) => setNin(e.target.value.replace(/\D/g, ''))}
-                                placeholder="70123456789"
-                                className={`${fieldCls} font-mono`}
-                              />
-                              <p className="mt-1.5 text-xs text-ink-3">
-                                Verified strictly against NIMC/Dojah sandbox and never logged in plaintext.
-                              </p>
-                            </div>
-                          )}
+                        <div className="rounded-xl border border-line bg-app p-4">
+                          <h3 className="text-sm font-semibold text-ink">Verify securely with Ninja</h3>
+                          <p className="mt-1 text-sm text-ink-3">
+                            Continue to Ninja to enter your NIN and complete identity, selfie, and liveness checks. PaySplit does not collect or store your NIN or selfie.
+                          </p>
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -656,28 +590,55 @@ export function KycPage() {
                         </div>
                       )}
 
-                      <div>
-                        <label htmlFor="kyc-dob" className={labelCls}>
-                          Date of Birth *
-                        </label>
-                        <input
-                          id="kyc-dob"
-                          type="date"
-                          value={dob}
-                          onChange={(e) => setDob(e.target.value)}
-                          className={`${fieldCls} sm:w-64`}
-                        />
-                      </div>
+                      {kycRegion === 'INTL' && (
+                        <div>
+                          <label htmlFor="kyc-dob" className={labelCls}>
+                            Date of Birth *
+                          </label>
+                          <input
+                            id="kyc-dob"
+                            type="date"
+                            value={dob}
+                            onChange={(e) => setDob(e.target.value)}
+                            className={`${fieldCls} sm:w-64`}
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <button type="submit" className={`${btnPrimaryCls} w-full`}>
-                      Continue to Biometrics Liveness
+                      {kycRegion === 'NG' ? 'Continue to Ninja Verification' : 'Continue to Biometrics Liveness'}
                     </button>
                   </form>
                 )}
 
                 {step === 3 && (
                   <div className="mt-6 flex-1 flex flex-col justify-between space-y-6">
+                    {kycRegion === 'NG' ? (
+                      <div className="space-y-4">
+                        <div>
+                          <h2 className="text-xl font-bold text-ink">Complete verification on Ninja</h2>
+                          <p className="mt-1 text-sm text-ink-3">
+                            Ninja will securely collect your NIN and perform the configured identity and liveness checks. Your verification link expires after 24 hours.
+                          </p>
+                        </div>
+                        {verificationUrl && (
+                          <a
+                            href={verificationUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`${btnPrimaryCls} w-full`}
+                          >
+                            Open Ninja Verification
+                          </a>
+                        )}
+                        {data.providerReference && data.status !== 'verified' && (
+                          <p className="text-xs text-ink-3">
+                            After completing verification, return here and select “Refresh Provider Status”.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
                     <div className="space-y-4">
                       <div>
                         <h2 className="text-xl font-bold text-ink">Biometrics Liveness Verification</h2>
@@ -758,14 +719,19 @@ export function KycPage() {
                         </div>
                       )}
                     </div>
+                    )}
 
                     <button
                       type="button"
-                      disabled={submitting || !selfieDataUrl}
+                      disabled={submitting || (kycRegion === 'INTL' && !selfieDataUrl)}
                       onClick={() => void handleSubmitAllKyc()}
                       className={`${btnPrimaryCls} w-full`}
                     >
-                      {submitting ? 'Verifying Identity...' : 'Submit KYC Verification'}
+                      {submitting
+                        ? 'Starting Verification...'
+                        : kycRegion === 'NG'
+                          ? verificationUrl ? 'Create a New Ninja Link' : 'Start Ninja Verification'
+                          : 'Submit KYC Verification'}
                     </button>
                   </div>
                 )}

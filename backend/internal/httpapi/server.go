@@ -14,35 +14,35 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
 	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/dojah"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
 )
 
 type Server struct {
-	database           *pgxpool.Pool
-	origin             string
-	logger             *slog.Logger
-	auth               *auth.Verifier
-	clerkDirectory     auth.UserDirectory
-	paystack           bankProvider
-	paystackFull       paystackGateway
-	dojah              kycProvider
-	dojahWebhookSecret string
-	kycSecrets         kystore.Secrets
-	kycSecretsOK       bool
-	clerkKey           string
-	sessionSecret      string
-	adminPasscode      string
-	devAdminBootstrap  bool
-	appEnv             string
-	appURL             string
-	notifier           *notifications.Service
-	splits             *splits.Service
+	database          *pgxpool.Pool
+	origin            string
+	logger            *slog.Logger
+	auth              *auth.Verifier
+	clerkDirectory    auth.UserDirectory
+	paystack          bankProvider
+	paystackFull      paystackGateway
+	ninja             kycProvider
+	kycSecrets        kystore.Secrets
+	kycSecretsOK      bool
+	clerkKey          string
+	sessionSecret     string
+	adminPasscode     string
+	devAdminBootstrap bool
+	appEnv            string
+	appURL            string
+	notifier          *notifications.Service
+	splits            *splits.Service
 
 	authLimiter    *rateLimiter
 	webhookLimiter *rateLimiter
 	apiLimiter     *rateLimiter
+	kycLimiter     *rateLimiter
 }
 
 type bankProvider interface {
@@ -62,21 +62,21 @@ type paystackGateway interface {
 }
 
 type kycProvider interface {
-	VerifyNinWithSelfie(context.Context, string, string, float64) (dojah.NinSelfieResult, error)
-	VerifyBVN(context.Context, string, string, string, string) (dojah.BvnResult, error)
-	VerifyBVNWithSelfie(context.Context, string, string, float64) (dojah.BvnSelfieResult, error)
+	IsConfigured() bool
+	FlowID() string
+	CreateVerificationLink(context.Context, string, string, string) (ninja.HostedLink, error)
+	GetVerification(context.Context, string) (ninja.Verification, error)
 }
 
 type RuntimeOptions struct {
-	SessionSecret      string
-	AdminPasscode      string
-	DevAdminBootstrap  bool
-	AppEnv             string
-	AppURL             string
-	DojahWebhookSecret string
-	PaystackClient     *paystack.Client
-	Notifier           *notifications.Service
-	SplitService       *splits.Service
+	SessionSecret     string
+	AdminPasscode     string
+	DevAdminBootstrap bool
+	AppEnv            string
+	AppURL            string
+	PaystackClient    *paystack.Client
+	Notifier          *notifications.Service
+	SplitService      *splits.Service
 }
 
 func New(database *pgxpool.Pool, origin string, logger *slog.Logger) *Server {
@@ -90,6 +90,7 @@ func New(database *pgxpool.Pool, origin string, logger *slog.Logger) *Server {
 		authLimiter:    newRateLimiter(time.Minute, 40),
 		webhookLimiter: newRateLimiter(time.Minute, 120),
 		apiLimiter:     newRateLimiter(time.Minute, 240),
+		kycLimiter:     newRateLimiter(time.Minute, 10),
 	}
 }
 
@@ -124,9 +125,6 @@ func (s *Server) ConfigureRuntime(opts RuntimeOptions) {
 	if opts.AppURL != "" {
 		s.appURL = opts.AppURL
 	}
-	if opts.DojahWebhookSecret != "" {
-		s.dojahWebhookSecret = opts.DojahWebhookSecret
-	}
 	if opts.PaystackClient != nil {
 		s.paystack = opts.PaystackClient
 		s.paystackFull = opts.PaystackClient
@@ -140,12 +138,10 @@ func (s *Server) ConfigureRuntime(opts RuntimeOptions) {
 }
 
 func (s *Server) ConfigureKYC(provider kycProvider, secrets kystore.Secrets) {
-	// Same typed-nil trap as the Paystack client: normalize a nil
-	// *dojah.Client to a true nil interface so "configured" checks hold.
-	if client, ok := provider.(*dojah.Client); ok && client == nil {
+	if client, ok := provider.(*ninja.Client); ok && client == nil {
 		provider = nil
 	}
-	s.dojah = provider
+	s.ninja = provider
 	s.kycSecrets = secrets
 	s.kycSecretsOK = secrets.Configured()
 }
@@ -185,8 +181,8 @@ func (s *Server) Handler() http.Handler {
 
 	// KYC & compliance
 	mux.HandleFunc("GET /api/v1/kyc/status", s.requireAuth(s.getKYCStatus))
-	mux.HandleFunc("POST /api/v1/kyc/initiate", s.requireAuth(s.initiateKYC))
-	mux.HandleFunc("POST /api/v1/kyc/callback", s.requireAuth(s.callbackKYC))
+	mux.HandleFunc("POST /api/v1/kyc/initiate", s.withRateLimit(s.kycLimiter, s.requireAuth(s.initiateKYC)))
+	mux.HandleFunc("POST /api/v1/kyc/callback", s.withRateLimit(s.kycLimiter, s.requireAuth(s.callbackKYC)))
 
 	// Beneficiaries & Bank directory
 	mux.HandleFunc("GET /api/v1/banks", s.requireAuth(s.listBanks))
@@ -258,7 +254,6 @@ func (s *Server) Handler() http.Handler {
 
 	// Webhooks
 	mux.HandleFunc("POST /api/v1/webhooks/payments", s.withRateLimit(s.webhookLimiter, s.paystackWebhook))
-	mux.HandleFunc("POST /api/v1/webhooks/kyc", s.withRateLimit(s.webhookLimiter, s.dojahWebhook))
 
 	return s.securityHeaders(s.cors(s.requestLog(mux)))
 }
@@ -273,7 +268,7 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 		"timestamp":          time.Now().UTC().Format(time.RFC3339),
 		"authMode":           mode,
 		"paystackConfigured": s.paystack != nil,
-		"dojahConfigured":    s.dojah != nil,
+		"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
 		"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
 	})
 }
@@ -299,7 +294,7 @@ func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
 			"clerkPublishableKey": s.clerkKey,
 			"providers": map[string]any{
 				"paystackConfigured": s.paystack != nil,
-				"dojahConfigured":    s.dojah != nil,
+				"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
 				"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
 				"databaseMode":       "postgres",
 			},
@@ -312,7 +307,7 @@ func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
 			"clerkPublishableKey": "",
 			"providers": map[string]any{
 				"paystackConfigured": s.paystack != nil,
-				"dojahConfigured":    s.dojah != nil,
+				"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
 				"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
 				"databaseMode":       "postgres",
 			},

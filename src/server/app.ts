@@ -27,7 +27,7 @@ import {
   ProviderApiError,
   ProviderCredentialsMissingError,
 } from './providers/types.ts';
-import { DojahKycProvider } from './providers/dojah.ts';
+import { NinjaKycProvider } from './providers/ninja.ts';
 import {
   VerificationRegionRouter,
   type KycRegion,
@@ -54,7 +54,7 @@ import { logger } from './utils/logger.ts';
 export interface AppDependencies {
   db: Database;
   paymentProvider: PaymentProvider;
-  kycProvider: DojahKycProvider;
+  kycProvider: NinjaKycProvider;
   verificationRouter?: VerificationRegionRouter;
   notifications: NotificationService;
   splitService?: SalarySplitService;
@@ -252,7 +252,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       clerkPublishableKey: clerkActive ? clerkPub : null,
       providers: {
         paystackConfigured: paymentProvider.isConfigured(),
-        dojahConfigured: kycProvider.isConfigured(),
+        ninjaConfigured: kycProvider.isConfigured(),
         resendConfigured: notifications.isEmailConfigured(),
         databaseMode: db.mode,
       },
@@ -1422,7 +1422,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     }
   });
 
-  // KYC (Nigeria Dojah Sandbox with BVN/NIN choice + International KYC)
+  // KYC (Ninja-hosted Nigerian NIN flow + International KYC)
   app.get('/api/v1/kyc/status', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const uid = req.authUser!.id;
@@ -1454,12 +1454,12 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           k?.liveness_confidence !== null && k?.liveness_confidence !== undefined
             ? Number(k.liveness_confidence)
             : null,
-        provider: k?.provider ?? 'dojah',
+        provider: k?.provider ?? 'ninja',
         providerReference: k?.provider_reference ?? '',
         rejectionReason: k?.rejection_reason ?? '',
         verifiedAt: k?.verified_at ?? null,
         updatedAt: k?.updated_at ?? null,
-        dojahConfigured: kycProvider.isConfigured(),
+        ninjaConfigured: kycProvider.isConfigured(),
       });
     } catch (err) {
       next(err);
@@ -1468,12 +1468,8 @@ export function createPaySplitApp(deps: AppDependencies): Express {
 
   const kycNgSchema = z.object({
     kycRegion: z.literal('NG').optional().default('NG'),
-    ngIdType: z.enum(['bvn', 'nin', 'both']).optional(),
-    nin: z.string().regex(/^\d{11}$/, 'NIN must be exactly 11 digits').optional().or(z.literal('')),
-    bvn: z.string().regex(/^\d{11}$/, 'BVN must be exactly 11 digits').optional().or(z.literal('')),
-    dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date of birth must be YYYY-MM-DD'),
-    selfieBase64: z.string().min(50, 'Live camera selfie capture is required for liveness verification'),
-  });
+    ngIdType: z.literal('nin').optional(),
+  }).strict();
 
   const kycIntlSchema = z.object({
     kycRegion: z.literal('INTL'),
@@ -1586,199 +1582,78 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       if (!parsed.success) {
         return res.status(400).json({ error: 'Invalid Nigerian KYC submission', details: parsed.error.issues });
       }
-      const { dob, selfieBase64 } = parsed.data;
-      const nin = (parsed.data.nin || '').trim();
-      const bvn = (parsed.data.bvn || '').trim();
-      const inferredType =
-        parsed.data.ngIdType ??
-        (nin && bvn ? 'both' : bvn ? 'bvn' : nin ? 'nin' : null);
-
-      if (!inferredType) {
-        return res.status(400).json({ error: 'Provide either an 11-digit BVN or 11-digit NIN.' });
+      if (!regionProvider.isConfigured()) {
+        return res.status(503).json({ error: 'Ninja KYC verification is not configured.' });
       }
-      if ((inferredType === 'bvn' || inferredType === 'both') && !/^\d{11}$/.test(bvn)) {
-        return res.status(400).json({ error: 'BVN must be exactly 11 digits.' });
+      const inferredType = 'nin';
+      const result = await regionProvider.startKyc({
+        region: 'NG',
+        customerRef: uid,
+        ngIdType: 'nin',
+        firstName: user.first_name,
+        lastName: user.last_name,
+      });
+      if (!result.verificationUrl) {
+        throw new ProviderApiError('ninja', 502, 'Ninja did not return a hosted verification link.', 'MALFORMED_RESPONSE');
       }
-      if ((inferredType === 'nin' || inferredType === 'both') && !/^\d{11}$/.test(nin)) {
-        return res.status(400).json({ error: 'NIN must be exactly 11 digits.' });
-      }
-
-      const ninMasked = nin ? maskIdentityNumber(nin) : '';
-      const bvnMasked = bvn ? maskIdentityNumber(bvn) : '';
-      const ninEncrypted = nin ? encryptKycValue(nin) : '';
-      const bvnEncrypted = bvn ? encryptKycValue(bvn) : '';
-      const ninHash = nin ? hashKycValue(nin) : '';
-      const bvnHash = bvn ? hashKycValue(bvn) : '';
-
-      const initialStatus = regionProvider.isConfigured() ? 'in_progress' : 'pending';
 
       await db.query(
         `INSERT INTO kyc_records (
            user_id, status, kyc_region, ng_id_type, nin_masked, nin_encrypted, nin_hash,
-           bvn_masked, bvn_encrypted, bvn_hash, dob, liveness_status, provider, provider_code, rejection_reason
+           bvn_masked, bvn_encrypted, bvn_hash, dob, liveness_status, provider,
+           provider_reference, provider_code, rejection_reason
          )
-         VALUES ($1, $2, 'NG', $3, $4, $5, $6, $7, $8, $9, $10, 'submitted', $11, '', '')
+         VALUES ($1, 'in_progress', 'NG', 'nin', '', '', '', '', '', '', '', 'submitted', 'ninja', $2, 'PENDING', '')
          ON CONFLICT (user_id) DO UPDATE SET
-           status = EXCLUDED.status,
+           status = 'in_progress',
            kyc_region = 'NG',
-           ng_id_type = EXCLUDED.ng_id_type,
-           nin_masked = EXCLUDED.nin_masked,
-           nin_encrypted = EXCLUDED.nin_encrypted,
-           nin_hash = EXCLUDED.nin_hash,
-           bvn_masked = EXCLUDED.bvn_masked,
-           bvn_encrypted = EXCLUDED.bvn_encrypted,
-           bvn_hash = EXCLUDED.bvn_hash,
-           dob = EXCLUDED.dob,
+           ng_id_type = 'nin',
+           nin_masked = '',
+           nin_encrypted = '',
+           nin_hash = '',
+           bvn_masked = '',
+           bvn_encrypted = '',
+           bvn_hash = '',
+           dob = '',
            liveness_status = 'submitted',
-           provider = EXCLUDED.provider,
-           provider_code = '',
+           liveness_confidence = NULL,
+           provider = 'ninja',
+           provider_reference = EXCLUDED.provider_reference,
+           provider_code = 'PENDING',
            rejection_reason = '',
            verified_at = NULL,
            updated_at = NOW()`,
-        [
-          uid,
-          initialStatus,
-          inferredType,
-          ninMasked,
-          ninEncrypted,
-          ninHash,
-          bvnMasked,
-          bvnEncrypted,
-          bvnHash,
-          dob,
-          regionProvider.providerName,
-        ],
+        [uid, result.providerReference],
       );
-
+      await db.query(
+        `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
+         VALUES ($1, 'user', $2, $3, 'kyc_submitted_ninja', 'kyc_record', $4, $5::jsonb)`,
+        [uid, user.email, ip, uid, JSON.stringify({ kycRegion: 'NG', ngIdType: inferredType })],
+      );
       await notifications.notifyUser({
         userId: uid,
         email: user.email,
         category: 'kyc_submitted',
-        title: 'KYC Verification Submitted',
-        message: `Your Nigerian identity verification (${inferredType.toUpperCase()}${bvnMasked ? ` BVN ${bvnMasked}` : ''}${ninMasked ? ` NIN ${ninMasked}` : ''}) and liveness selfie were received.`,
+        title: 'Ninja Verification Started',
+        message: 'Continue to Ninja to securely submit your NIN and complete identity and liveness verification.',
       });
-
-      try {
-        const result = await regionProvider.startKyc({
-          region: 'NG',
-          ngIdType: inferredType,
-          bvn,
-          nin,
-          firstName: user.first_name,
-          lastName: user.last_name,
-          dob,
-          selfieBase64,
-        });
-
-        if (result.deferredToReview) {
-          await db.query(
-            `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
-             VALUES ($1, 'user', $2, $3, 'kyc_submitted_pending_review', 'kyc_record', $4, $5::jsonb)`,
-            [uid, user.email, ip, uid, JSON.stringify({ kycRegion: 'NG', ngIdType: inferredType, dojahConfigured: false })],
-          );
-          return res.status(202).json({
-            status: 'pending',
-            kycRegion: 'NG',
-            ngIdType: inferredType,
-            livenessStatus: 'submitted',
-            ninMasked,
-            bvnMasked,
-            providerCode: '',
-            rejectionReason: '',
-            dojahConfigured: false,
-            message: 'KYC details and liveness capture saved as pending. Configure Dojah keys or approve via Admin Console to enable financial actions.',
-          });
-        }
-
-        await db.query(
-          `UPDATE kyc_records
-           SET status = $1,
-               liveness_status = $2,
-               liveness_confidence = $3,
-               provider_reference = $4,
-               provider_code = $5,
-               rejection_reason = $6,
-               verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE NULL END,
-               updated_at = NOW()
-           WHERE user_id = $7`,
-          [
-            result.status,
-            result.livenessStatus,
-            result.livenessConfidence,
-            result.providerReference,
-            result.providerCode,
-            result.rejectionReason,
-            uid,
-          ],
-        );
-        if (result.status === 'verified') {
-          await enqueueHeldSalaryCycles(uid);
-        }
-
-        await db.query(
-          `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
-           VALUES ($1, 'user', $2, $3, 'kyc_checked', 'kyc_record', $4, $5::jsonb)`,
-          [
-            uid,
-            user.email,
-            ip,
-            uid,
-            JSON.stringify({
-              status: result.status,
-              ngIdType: inferredType,
-              livenessStatus: result.livenessStatus,
-              providerCode: result.providerCode,
-            }),
-          ],
-        );
-
-        await notifications.notifyUser({
-          userId: uid,
-          email: user.email,
-          category: result.status === 'verified' ? 'kyc_verified' : 'kyc_rejected',
-          title:
-            result.status === 'verified'
-              ? 'KYC Verification Approved'
-              : result.status === 'requires_review'
-                ? 'KYC Requires Additional Review'
-                : 'KYC Verification Unsuccessful',
-          message:
-            result.status === 'verified'
-              ? 'Your identity and liveness checks passed. Virtual collection account & disbursements are now enabled.'
-              : result.rejectionReason,
-        });
-
-        return res.json({
-          status: result.status,
-          kycRegion: 'NG',
-          ngIdType: inferredType,
-          livenessStatus: result.livenessStatus,
-          livenessConfidence: result.livenessConfidence,
-          ninMasked,
-          bvnMasked,
-          providerCode: result.providerCode,
-          rejectionReason: result.rejectionReason,
-        });
-      } catch (err) {
-        if (err instanceof ProviderApiError) {
-          await db.query(
-            `UPDATE kyc_records
-             SET status = 'requires_review',
-                 provider_code = $1,
-                 rejection_reason = $2,
-                 updated_at = NOW()
-             WHERE user_id = $3`,
-            [err.providerCode, err.message, uid],
-          );
-        }
-        throw err;
-      }
+      return res.status(202).json({
+        status: 'in_progress',
+        kycRegion: 'NG',
+        ngIdType: inferredType,
+        provider: 'ninja',
+        providerReference: result.providerReference,
+        verificationUrl: result.verificationUrl,
+        livenessStatus: 'submitted',
+        providerCode: 'PENDING',
+        message: 'Continue verification securely on Ninja, then return here to refresh your status.',
+      });
     } catch (err) {
       next(err);
     }
   });
 
-  app.post('/api/v1/kyc/callback', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  app.post('/api/v1/kyc/callback', requireAuth, sensitiveRateLimit, async (req: AuthenticatedRequest, res, next) => {
     try {
       const uid = req.authUser!.id;
       const kycRes = await db.query<{ provider_reference: string; status: string; kyc_region: KycRegion }>(
@@ -1790,15 +1665,42 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         return res.status(400).json({ error: 'No KYC verification reference found for this user.' });
       }
       const provider = verificationRouter.resolve(kycRes.rows[0]?.kyc_region ?? 'NG');
-      const statusResult = await provider.getStatus(ref);
-      await db.query(
-        `UPDATE kyc_records SET status = $1, verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE verified_at END, updated_at = NOW() WHERE user_id = $2`,
-        [statusResult.status, uid],
+      const statusResult = await provider.getStatus(ref, uid);
+      const updateRes = await db.query<{ user_id: string }>(
+        `UPDATE kyc_records
+         SET status = $1,
+             liveness_status = COALESCE($2, liveness_status),
+             liveness_confidence = $3,
+             provider_code = COALESCE(NULLIF($4, ''), provider_code),
+             rejection_reason = COALESCE($5, rejection_reason),
+             verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE NULL END,
+             updated_at = NOW()
+         WHERE user_id = $6 AND provider_reference = $7
+         RETURNING user_id`,
+        [
+          statusResult.status,
+          statusResult.livenessStatus ?? null,
+          statusResult.livenessConfidence ?? null,
+          statusResult.providerCode ?? '',
+          statusResult.rejectionReason ?? null,
+          uid,
+          ref,
+        ],
       );
+      if (!updateRes.rows[0]) {
+        return res.status(409).json({ error: 'Ninja verification changed while status was being refreshed.' });
+      }
       if (statusResult.status === 'verified') {
         await enqueueHeldSalaryCycles(uid);
       }
-      res.json({ status: statusResult.status, providerStatus: statusResult.providerStatus });
+      res.json({
+        status: statusResult.status,
+        providerStatus: statusResult.providerStatus,
+        providerCode: statusResult.providerCode ?? '',
+        livenessStatus: statusResult.livenessStatus ?? 'submitted',
+        livenessConfidence: statusResult.livenessConfidence ?? null,
+        rejectionReason: statusResult.rejectionReason ?? '',
+      });
     } catch (err) {
       next(err);
     }
@@ -4471,77 +4373,6 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     } catch (err) {
       if (webhookId) {
         const msg = err instanceof Error ? err.message : 'Webhook processing failed';
-        await db.query(`UPDATE webhook_events SET status = 'failed', error_message = $1 WHERE id = $2`, [msg, webhookId]).catch(() => undefined);
-      }
-      return next(err);
-    }
-  });
-
-  // Dojah KYC Webhook (retry-safe idempotency + expanded status mapping)
-  app.post('/api/v1/webhooks/kyc', async (req: AuthenticatedRequest, res, next) => {
-    let webhookId: string | undefined;
-    try {
-      const sig =
-        (req.headers['x-dojah-signature'] as string | undefined) ||
-        (req.headers['dojah-signature'] as string | undefined);
-      const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
-
-      const ngProvider = verificationRouter.resolve('NG');
-      if (!ngProvider.verifyWebhookSignature(rawBody, sig)) {
-        return res.status(401).json({ error: 'Invalid KYC webhook signature' });
-      }
-
-      const payload = req.body as {
-        reference_id?: string;
-        verification_status?: string;
-        event?: string;
-      };
-      const eventId = `dojah:${payload.reference_id || ''}:${payload.verification_status || ''}`;
-      const inserted = await db.query<{ id: string }>(
-        `INSERT INTO webhook_events (provider, provider_event_id, event_type, signature_valid, payload, status)
-         VALUES ('dojah', $1, $2, TRUE, $3::jsonb, 'received')
-         ON CONFLICT (provider, provider_event_id) DO NOTHING
-         RETURNING id`,
-        [eventId, payload.event || 'kyc.update', JSON.stringify(payload)],
-      );
-
-      webhookId = inserted.rows[0]?.id;
-      if (!webhookId) {
-        const retryClaim = await db.query<{ id: string }>(
-          `UPDATE webhook_events SET status = 'received', error_message = ''
-           WHERE provider = 'dojah' AND provider_event_id = $1 AND status = 'failed'
-           RETURNING id`,
-          [eventId],
-        );
-        if (retryClaim.rows.length === 0) {
-          return res.status(200).json({ received: true, duplicate: true });
-        }
-        webhookId = retryClaim.rows[0].id;
-      }
-
-      if (payload.reference_id) {
-        const status = ngProvider.parseWebhookStatus(payload.verification_status ?? '');
-        const updated = await db.query<{ user_id: string }>(
-          `UPDATE kyc_records
-           SET status = $1,
-               verified_at = CASE WHEN $1 = 'verified' THEN NOW() ELSE verified_at END,
-               updated_at = NOW()
-           WHERE provider_reference = $2
-           RETURNING user_id`,
-          [status, payload.reference_id],
-        );
-        if (status === 'verified' && updated.rows[0]?.user_id) {
-          await enqueueHeldSalaryCycles(updated.rows[0].user_id);
-        }
-      }
-
-      await db.query(`UPDATE webhook_events SET status = 'processed', processed_at = NOW() WHERE id = $1`, [
-        webhookId,
-      ]);
-      return res.status(200).json({ received: true });
-    } catch (err) {
-      if (webhookId) {
-        const msg = err instanceof Error ? err.message : 'KYC webhook processing failed';
         await db.query(`UPDATE webhook_events SET status = 'failed', error_message = $1 WHERE id = $2`, [msg, webhookId]).catch(() => undefined);
       }
       return next(err);

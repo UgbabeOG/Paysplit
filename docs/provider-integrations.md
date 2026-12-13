@@ -1,10 +1,12 @@
 # Provider Integrations
 
-## Dojah
+## Ninja
 
-The legacy TypeScript Dojah adapter is configured for the sandbox and no longer treats a long Base64 image as successful verification. Its BVN selfie flow uses the documented `POST /api/v1/kyc/bvn/verify` route; NIN selfie verification uses the documented `POST /api/v1/kyc/nin/verify` route. Required result fields must be explicit and malformed status responses fail as provider errors. Secrets and identity payloads must not be logged.
+The Go API starts Ninja's hosted NIN verification flow using server-only `NINJA_API_KEY` and `NINJA_FLOW_ID` credentials. `NINJA_BASE_URL` defaults to `https://api.sandbox.ninja.boucloud.io` outside production and `https://api.ninja.boucloud.io` in production. Configure a Ninja flow that is active, NIN-only, compares the business-supplied first and last names, and requires selfie and liveness checks. The provider flow is validated before a hosted link is created.
 
-This does not establish a complete, production-grade Go KYC workflow. Provider sandbox credentials and end-to-end tests are unavailable. Confirm request/response semantics, review thresholds, supported liveness capabilities, and current API documentation with Dojah before enabling real-user verification. Unsupported checks must remain blocked or review-required.
+The API persists only Ninja's verification ID and the result status; the applicant enters their NIN and completes biometrics on Ninja's hosted page. The API validates the returned link host, polls the verification server-side when the user requests a status refresh, and only unlocks financial actions for an explicit `completed` / `verified` provider result. It does not expose the API key or store the hosted link token.
+
+Ninja's official docs at `https://www.ninja.ng/docs/` could not be reached from this environment during implementation. The endpoint and response contract was based on a public, non-official integration example and must be confirmed against current Ninja documentation and a provider sandbox account before production use. Configure the production flow and verify link creation, return behavior, status outcomes, score semantics, and supported identity rules with Ninja before enabling real-user verification.
 
 ## Paystack
 
