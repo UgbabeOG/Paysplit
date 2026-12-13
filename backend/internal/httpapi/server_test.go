@@ -10,6 +10,10 @@ import (
 	"testing"
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
+	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
+	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 )
 
 type testClerkDirectory struct{}
@@ -73,5 +77,135 @@ func TestCORSRejectsUnconfiguredOrigin(t *testing.T) {
 
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("CORS response status = %d, want 403", response.Code)
+	}
+}
+
+func TestAuthConfigLocalModeAndUserAdminJWTIsolation(t *testing.T) {
+	secret := strings.Repeat("s", 40)
+	server := New(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.ConfigureRuntime(RuntimeOptions{
+		SessionSecret:     secret,
+		AdminPasscode:     "AdminPasscode123!",
+		DevAdminBootstrap: false,
+		AppEnv:            "test",
+	})
+
+	cfgReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/config", nil)
+	cfgRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(cfgRes, cfgReq)
+	if cfgRes.Code != http.StatusOK || !strings.Contains(cfgRes.Body.String(), `"authMode":"local"`) {
+		t.Fatalf("local auth/config = %d %q", cfgRes.Code, cfgRes.Body.String())
+	}
+
+	userToken, err := security.SignJWT(security.SessionClaims{
+		Subject:      "11111111-1111-4111-8111-111111111111",
+		Email:        "user@example.com",
+		Role:         "user",
+		TokenVersion: 1,
+	}, secret, 60_000_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminToken, err := security.SignJWT(security.SessionClaims{
+		Subject:      "env-admin",
+		Email:        "admin@paysplit.local",
+		Role:         "admin",
+		TokenVersion: 1,
+	}, secret, 60_000_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// User token rejected on admin endpoints
+	admReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/overview", nil)
+	admReq.Header.Set("Authorization", "Bearer "+userToken)
+	admRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(admRes, admReq)
+	if admRes.Code != http.StatusUnauthorized {
+		t.Fatalf("user token on admin route = %d, want 401", admRes.Code)
+	}
+
+	// Admin token rejected on user endpoints
+	usrReq := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	usrReq.Header.Set("Authorization", "Bearer "+adminToken)
+	usrRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(usrRes, usrReq)
+	if usrRes.Code != http.StatusForbidden {
+		t.Fatalf("admin token on user route = %d, want 403", usrRes.Code)
+	}
+
+	// Env-admin profile works without DB and validates UUID path params on admin endpoints
+	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+adminToken)
+	meRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(meRes, meReq)
+	if meRes.Code != http.StatusOK || !strings.Contains(meRes.Body.String(), `"managedByEnv":true`) {
+		t.Fatalf("admin/me response = %d %q", meRes.Code, meRes.Body.String())
+	}
+
+	badUUIDReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/users/not-a-uuid", nil)
+	badUUIDReq.Header.Set("Authorization", "Bearer "+adminToken)
+	badUUIDRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(badUUIDRes, badUUIDReq)
+	if badUUIDRes.Code != http.StatusBadRequest {
+		t.Fatalf("invalid user UUID status = %d, want 400", badUUIDRes.Code)
+	}
+}
+
+func TestWebhooksAndRateLimiterFailClosed(t *testing.T) {
+	server := New(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	// Paystack webhook without configured client -> 503
+	payReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/payments", strings.NewReader(`{"event":"charge.success"}`))
+	payRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(payRes, payReq)
+	if payRes.Code != http.StatusServiceUnavailable && payRes.Code != http.StatusUnauthorized {
+		t.Fatalf("unconfigured paystack webhook status = %d, want 503 or 401", payRes.Code)
+	}
+
+	// Rate limiter enforces 429 after limit exhausted
+	for i := 0; i < 40; i++ {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password", strings.NewReader(`{}`))
+		r.RemoteAddr = "203.0.113.10:1234"
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, r)
+	}
+	over := httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password", strings.NewReader(`{}`))
+	over.RemoteAddr = "203.0.113.10:1234"
+	overRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(overRes, over)
+	if overRes.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 Too Many Requests after exhaustion, got %d", overRes.Code)
+	}
+}
+
+func TestTypedNilProviderClientsAreNotConfigured(t *testing.T) {
+	// Regression: a typed-nil *paystack.Client passed as the bankProvider
+	// interface must not report the provider as configured, and the webhook
+	// must fail closed with 503 instead of panicking on the nil client.
+	var nilPaystack *paystack.Client
+	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), nil, "", nil, nilPaystack)
+	server.ConfigureRuntime(RuntimeOptions{
+		SessionSecret: strings.Repeat("s", 40),
+		AppEnv:        "test",
+	})
+	var nilNinja *ninja.Client
+	server.ConfigureKYC(nilNinja, kystore.Secrets{})
+
+	healthReq := httptest.NewRequest(http.MethodGet, "/health", nil)
+	healthRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(healthRes, healthReq)
+	if healthRes.Code != http.StatusOK ||
+		!strings.Contains(healthRes.Body.String(), `"paystackConfigured":false`) ||
+		!strings.Contains(healthRes.Body.String(), `"ninjaConfigured":false`) {
+		t.Fatalf("health = %d %q, want providers reported unconfigured", healthRes.Code, healthRes.Body.String())
+	}
+
+	webhookReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/payments", strings.NewReader(`{"event":"charge.success","data":{"reference":"ref_1"}}`))
+	webhookReq.Header.Set("x-paystack-signature", "bad_sig")
+	webhookRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(webhookRes, webhookReq)
+	if webhookRes.Code != http.StatusServiceUnavailable {
+		t.Fatalf("webhook with unconfigured provider = %d %q, want 503", webhookRes.Code, webhookRes.Body.String())
 	}
 }

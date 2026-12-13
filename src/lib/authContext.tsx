@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { ClerkProvider, useAuth as useClerkAuth, useUser as useClerkUser } from '@clerk/clerk-react';
+import { ClerkProvider, useAuth as useClerkAuth, useUser as useClerkUser } from "@clerk/react";
 import { apiFetch } from './api.ts';
 
 export interface AuthConfigResponse {
@@ -7,7 +7,7 @@ export interface AuthConfigResponse {
   clerkPublishableKey: string | null;
   providers: {
     paystackConfigured: boolean;
-    dojahConfigured: boolean;
+    ninjaConfigured: boolean;
     resendConfigured: boolean;
     databaseMode: 'postgres' | 'pglite';
   };
@@ -29,10 +29,13 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   user: SessionUser | null;
   getAccessToken: () => Promise<string | null>;
+  setSessionToken: (token: string) => void;
+  updateSessionUser: (patch: Partial<SessionUser>) => void;
   loginLocal: (email: string, password: string) => Promise<void>;
   registerLocal: (input: {
     email: string;
     password: string;
+    confirmPassword?: string;
     firstName: string;
     lastName: string;
     phone?: string;
@@ -66,6 +69,8 @@ function ClerkAuthBridge({
         }
       : null,
     getAccessToken: async () => (await getToken()) ?? null,
+    setSessionToken: () => undefined,
+    updateSessionUser: () => undefined,
     loginLocal: async () => {
       throw new Error('Use Clerk sign-in component');
     },
@@ -93,6 +98,14 @@ function LocalAuthBridge({
 
   const getAccessToken = useCallback(async () => token, [token]);
 
+  const setSessionToken = useCallback((nextToken: string) => {
+    setToken(nextToken);
+  }, []);
+
+  const updateSessionUser = useCallback((patch: Partial<SessionUser>) => {
+    setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+  }, []);
+
   const loginLocal = useCallback(async (email: string, password: string) => {
     const res = await apiFetch<{ token: string; user: SessionUser }>('/api/v1/auth/login', {
       method: 'POST',
@@ -106,9 +119,11 @@ function LocalAuthBridge({
     async (input: {
       email: string;
       password: string;
+      confirmPassword?: string;
       firstName: string;
       lastName: string;
       phone?: string;
+      country?: string;
     }) => {
       const res = await apiFetch<{ token: string; user: SessionUser }>('/api/v1/auth/register', {
         method: 'POST',
@@ -136,6 +151,8 @@ function LocalAuthBridge({
         isAuthenticated: Boolean(token && user),
         user,
         getAccessToken,
+        setSessionToken,
+        updateSessionUser,
         loginLocal,
         registerLocal,
         logout,
@@ -158,14 +175,14 @@ export function PaySplitAuthProvider({ children }: { children: React.ReactNode }
 
   if (configError) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 text-center">
-          <h1 className="text-lg font-semibold text-slate-900">Connection Error</h1>
-          <p className="mt-2 text-sm text-slate-600">{configError}</p>
+      <div className="min-h-screen flex items-center justify-center bg-app p-6">
+        <div className="max-w-md w-full bg-surface border border-line rounded-xl p-6 text-center">
+          <h1 className="text-lg font-semibold text-ink">Connection Error</h1>
+          <p className="mt-2 text-sm text-ink-2">{configError}</p>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="mt-4 px-4 py-2 text-sm font-medium text-white bg-[#0D7A5F] rounded-lg hover:bg-[#095C47]"
+            className="mt-4 px-4 py-2 text-sm font-medium text-on-brand bg-brand-solid rounded-lg hover:bg-brand-solid-hover"
           >
             Retry
           </button>
@@ -176,8 +193,8 @@ export function PaySplitAuthProvider({ children }: { children: React.ReactNode }
 
   if (!config) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC]">
-        <div className="text-sm text-slate-500">Loading PaySplit...</div>
+      <div className="min-h-screen flex items-center justify-center bg-app">
+        <div className="text-sm text-ink-3">Loading PaySplit...</div>
       </div>
     );
   }

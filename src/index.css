@@ -1,245 +1,171 @@
 @import "tailwindcss";
 
+/* Class-based dark mode: themeContext toggles `.dark` + [data-theme] on <html>. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * PaySplit design tokens — derived from docs/design/ screenshots.
+ * Light surfaces carry a pale blue tint (#F0F8FE family), headings use the
+ * deep navy ink #1C3040 seen across the mockups, and the flat brand blue is
+ * #55A4EE. Text-bearing brand shades are darkened variants of that hue so
+ * buttons/links still meet WCAG AA contrast (white on #55A4EE is 2.65:1).
+ */
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "DM Sans", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "DM Sans", ui-sans-system, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --color-app: #f2f8fd;
+  --color-surface: #ffffff;
+  --color-raised: #ffffff;
+  --color-subtle: #edf4fa;
+  --color-hover: #e3eff8;
+  --color-line: #d8e5f0;
+  --color-line-strong: #b9cfe2;
+
+  --color-ink: #1c3040;
+  --color-ink-2: #3e5a6e;
+  --color-ink-3: #546e82;
+
+  --color-brand-300: #8dc2f3;
+  --color-brand-400: #65aef0;
+  --color-brand: #55a4ee;
+  --color-brand-strong: #3d8ae1;
+  --color-brand-solid: #2273cc;
+  --color-brand-solid-hover: #1b5fa6;
+  --color-on-brand: #ffffff;
+  --color-brand-text: #1b68b4;
+  --color-brand-soft: #eaf4fe;
+  --color-brand-line: #afd4f5;
+
+  --color-navy: #1c3040;
+  --color-navy-hover: #2e4a5c;
+  --color-hero: #0f2b3e;
+
+  --color-success: #2e9e5b;
+  --color-success-text: #166534;
+  --color-success-soft: #e9f7ef;
+  --color-success-line: #bfe6cd;
+
+  --color-warning: #d97706;
+  --color-warning-text: #92400e;
+  --color-warning-soft: #fef6e0;
+  --color-warning-line: #f2d492;
+
+  --color-danger: #dc2626;
+  --color-danger-text: #b91c1c;
+  --color-danger-solid: #c81e1e;
+  --color-danger-hover: #9e1b1b;
+  --color-danger-soft: #fef1f1;
+  --color-danger-line: #f5c6c6;
 }
 
-:root {
-  --bg-app: #F8FAFC;
-  --bg-surface: #FFFFFF;
-  --bg-subtle: #F1F5F9;
-  --bg-hover: #F1F5F9;
-  --bg-accent-soft: #ECFDF5;
-  --bg-contrast-btn: #0F172A;
-  --bg-contrast-btn-hover: #1E293B;
-  --bg-emerald-soft: #ECFDF5;
-  --bg-amber-soft: #FFFBEB;
-  --bg-red-soft: #FEF2F2;
-  --text-primary: #0F172A;
-  --text-secondary: #334155;
-  --text-muted: #64748B;
-  --text-accent: #0D7A5F;
-  --text-emerald-soft: #065F46;
-  --text-amber-soft: #92400E;
-  --text-red-soft: #DC2626;
-  --border-subtle: #E2E8F0;
-  --border-strong: #CBD5E1;
-  --border-emerald-soft: #A7F3D0;
-  --border-amber-soft: #FDE68A;
-  --border-red-soft: #FECACA;
+/* Dark theme — deep blue-charcoal surfaces sampled from the dark mockups
+   (#0B1116 app, #141E23 surface, #1C3040 raised navy). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-app: #0a141d;
+  --color-surface: #111e28;
+  --color-raised: #172936;
+  --color-subtle: #1a2a37;
+  --color-hover: #22384a;
+  --color-line: #243a4c;
+  --color-line-strong: #33506b;
+
+  --color-ink: #f3f9fd;
+  --color-ink-2: #c9dcea;
+  --color-ink-3: #93aec4;
+
+  --color-brand-strong: #65aef0;
+  --color-brand-solid: #55a4ee;
+  --color-brand-solid-hover: #65aef0;
+  --color-on-brand: #0a1e2e;
+  --color-brand-text: #8dc2f3;
+  --color-brand-soft: #16283a;
+  --color-brand-line: #2e4e6e;
+
+  --color-navy: #2c4e6e;
+  --color-navy-hover: #385f84;
+  --color-hero: #0c1b28;
+
+  --color-success: #3fb96f;
+  --color-success-text: #5bd68a;
+  --color-success-soft: #12241b;
+  --color-success-line: #24513a;
+
+  --color-warning: #e8a33d;
+  --color-warning-text: #f5b544;
+  --color-warning-soft: #2a2110;
+  --color-warning-line: #6b5316;
+
+  --color-danger: #f0644f;
+  --color-danger-text: #ff8a7a;
+  --color-danger-solid: #c81e1e;
+  --color-danger-hover: #9e1b1b;
+  --color-danger-soft: #2c1717;
+  --color-danger-line: #6e2b27;
+}
+
+:root[data-theme="light"] {
   color-scheme: light;
 }
 
-:root[data-theme="dark"] {
-  --bg-app: #090D16;
-  --bg-surface: #111827;
-  --bg-subtle: #1E293B;
-  --bg-hover: #1E293B;
-  --bg-accent-soft: rgba(16, 185, 129, 0.16);
-  --bg-contrast-btn: #1E293B;
-  --bg-contrast-btn-hover: #334155;
-  --bg-emerald-soft: rgba(16, 185, 129, 0.14);
-  --bg-amber-soft: rgba(245, 158, 11, 0.14);
-  --bg-red-soft: rgba(239, 68, 68, 0.14);
-  --text-primary: #F8FAFC;
-  --text-secondary: #CBD5E1;
-  --text-muted: #94A3B8;
-  --text-accent: #34D399;
-  --text-emerald-soft: #A7F3D0;
-  --text-amber-soft: #FDE68A;
-  --text-red-soft: #FCA5A5;
-  --border-subtle: #1E293B;
-  --border-strong: #334155;
-  --border-emerald-soft: rgba(16, 185, 129, 0.35);
-  --border-amber-soft: rgba(245, 158, 11, 0.35);
-  --border-red-soft: rgba(239, 68, 68, 0.35);
-  color-scheme: dark;
-}
-
 @layer base {
-  html,
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
-    font-family: var(--font-sans);
-    color: var(--text-primary);
-    background-color: var(--bg-app);
-    transition: background-color 180ms ease, color 180ms ease;
+    @apply bg-app font-sans text-ink antialiased;
+    font-optical-sizing: auto;
   }
 
-  h1, h2, h3, h4 {
-    font-family: var(--font-display);
+  h1,
+  h2,
+  h3 {
+    @apply font-display tracking-tight;
   }
 
-  input,
-  select,
-  textarea {
-    color: var(--text-primary);
-    background-color: var(--bg-surface);
-  }
-}
-
-@layer utilities {
-  html[data-theme="dark"] .bg-\[\#F8FAFC\] {
-    background-color: var(--bg-app);
+  ::selection {
+    background-color: var(--color-brand-soft);
+    color: var(--color-ink);
   }
 
-  html[data-theme="dark"] .bg-white {
-    background-color: var(--bg-surface);
+  /* Visible keyboard focus for everything except fields, which carry their
+     own ring utility (see fieldCls in components/ui.ts). */
+  :focus-visible {
+    outline: 2px solid var(--color-brand-strong);
+    outline-offset: 2px;
   }
 
-  html[data-theme="dark"] .bg-slate-50,
-  html[data-theme="dark"] .bg-slate-100 {
-    background-color: var(--bg-subtle);
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: none;
   }
 
-  html[data-theme="dark"] .bg-slate-200 {
-    background-color: var(--border-strong);
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 
-  html[data-theme="dark"] .bg-\[\#ECFDF5\] {
-    background-color: var(--bg-accent-soft);
-  }
+  @media print {
+    .no-print {
+      display: none !important;
+    }
 
-  html[data-theme="dark"] .bg-\[\#0F172A\] {
-    background-color: var(--bg-contrast-btn);
-    border: 1px solid var(--border-strong);
-  }
-
-  html[data-theme="dark"] .hover\:bg-slate-800:hover {
-    background-color: var(--bg-contrast-btn-hover);
-  }
-
-  html[data-theme="dark"] .hover\:bg-slate-50:hover,
-  html[data-theme="dark"] .hover\:bg-slate-100:hover,
-  html[data-theme="dark"] .hover\:bg-slate-200:hover {
-    background-color: var(--bg-hover);
-  }
-
-  html[data-theme="dark"] .text-\[\#0F172A\],
-  html[data-theme="dark"] .text-slate-900,
-  html[data-theme="dark"] .text-slate-800 {
-    color: var(--text-primary);
-  }
-
-  html[data-theme="dark"] .text-slate-700,
-  html[data-theme="dark"] .text-slate-600 {
-    color: var(--text-secondary);
-  }
-
-  html[data-theme="dark"] .text-slate-500,
-  html[data-theme="dark"] .text-slate-400 {
-    color: var(--text-muted);
-  }
-
-  html[data-theme="dark"] .hover\:text-slate-900:hover {
-    color: var(--text-primary);
-  }
-
-  html[data-theme="dark"] .text-\[\#0D7A5F\] {
-    color: var(--text-accent);
-  }
-
-  html[data-theme="dark"] .bg-\[\#0D7A5F\].text-white,
-  html[data-theme="dark"] .bg-\[\#DC2626\].text-white {
-    color: #FFFFFF;
-  }
-
-  html[data-theme="dark"] .border-slate-200,
-  html[data-theme="dark"] .border-slate-100 {
-    border-color: var(--border-subtle);
-  }
-
-  html[data-theme="dark"] .border-slate-300 {
-    border-color: var(--border-strong);
-  }
-
-  html[data-theme="dark"] .divide-slate-200 > :not(:last-child),
-  html[data-theme="dark"] .divide-slate-100 > :not(:last-child),
-  html[data-theme="dark"] .divide-slate-200\/70 > :not(:last-child) {
-    border-color: var(--border-subtle);
-  }
-
-  html[data-theme="dark"] .bg-emerald-50,
-  html[data-theme="dark"] .bg-emerald-50\/70 {
-    background-color: var(--bg-emerald-soft);
-  }
-
-  html[data-theme="dark"] .hover\:bg-emerald-50:hover,
-  html[data-theme="dark"] .hover\:bg-emerald-100:hover {
-    background-color: rgba(16, 185, 129, 0.24);
-  }
-
-  html[data-theme="dark"] .border-emerald-200,
-  html[data-theme="dark"] .border-emerald-300 {
-    border-color: var(--border-emerald-soft);
-  }
-
-  html[data-theme="dark"] .text-emerald-900,
-  html[data-theme="dark"] .text-emerald-950,
-  html[data-theme="dark"] .text-emerald-800 {
-    color: var(--text-emerald-soft);
-  }
-
-  html[data-theme="dark"] .bg-amber-50 {
-    background-color: var(--bg-amber-soft);
-  }
-
-  html[data-theme="dark"] .border-amber-200,
-  html[data-theme="dark"] .border-amber-300 {
-    border-color: var(--border-amber-soft);
-  }
-
-  html[data-theme="dark"] .text-amber-950,
-  html[data-theme="dark"] .text-amber-900,
-  html[data-theme="dark"] .text-amber-800 {
-    color: var(--text-amber-soft);
-  }
-
-  html[data-theme="dark"] .bg-red-50 {
-    background-color: var(--bg-red-soft);
-  }
-
-  html[data-theme="dark"] .border-red-200 {
-    border-color: var(--border-red-soft);
-  }
-
-  html[data-theme="dark"] .text-\[\#DC2626\] {
-    color: #F87171;
-  }
-
-  html[data-theme="dark"] .bg-red-50.text-\[\#DC2626\],
-  html[data-theme="dark"] .bg-red-50 .text-\[\#DC2626\] {
-    color: var(--text-red-soft);
-  }
-
-  html[data-theme="dark"] .text-\[\#16A34A\] {
-    color: #4ADE80;
-  }
-
-  html[data-theme="dark"] .text-\[\#D97706\] {
-    color: #FBBF24;
-  }
-}
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-@media print {
-  :root,
-  :root[data-theme="dark"] {
-    --bg-app: #FFFFFF;
-    --bg-surface: #FFFFFF;
-    --bg-subtle: #F8FAFC;
-    --text-primary: #0F172A;
-    --text-secondary: #334155;
-    --text-muted: #64748B;
-    --border-subtle: #E2E8F0;
-    color-scheme: light;
-  }
-
-  .no-print {
-    display: none !important;
+    body {
+      background: #ffffff !important;
+    }
   }
 }

@@ -12,12 +12,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	paystackprovider "github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
+	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 )
 
 var (
 	nubanPattern          = regexp.MustCompile(`^\d{10}$`)
 	beneficiaryCategories = map[string]struct{}{
-		"Family": {}, "Personal": {}, "Rent": {}, "Utilities": {}, "Education": {}, "Bills": {}, "Other": {},
+		"Family": {}, "Personal": {}, "Rent": {}, "Utilities": {}, "Education": {}, "Bills": {}, "Friends": {}, "Business": {}, "Other": {},
 	}
 )
 
@@ -77,6 +78,7 @@ type createBeneficiaryRequest struct {
 	Name          string `json:"name"`
 	Category      string `json:"category"`
 	Relationship  string `json:"relationship"`
+	Narration     string `json:"narration"`
 	BankCode      string `json:"bankCode"`
 	BankName      string `json:"bankName"`
 	AccountNumber string `json:"accountNumber"`
@@ -84,24 +86,26 @@ type createBeneficiaryRequest struct {
 }
 
 type beneficiaryResponse struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
-	Category         string    `json:"category"`
-	Relationship     string    `json:"relationship"`
-	BankCode         string    `json:"bankCode"`
-	BankName         string    `json:"bankName"`
-	AccountNumber    string    `json:"accountNumber"`
-	AccountName      string    `json:"accountName"`
-	IsVerified       bool      `json:"isVerified"`
-	IsActive         bool      `json:"isActive"`
-	LinkedRulesCount int       `json:"linkedRulesCount"`
-	CreatedAt        time.Time `json:"createdAt"`
+	ID                  string    `json:"id"`
+	Name                string    `json:"name"`
+	Category            string    `json:"category"`
+	Relationship        string    `json:"relationship"`
+	Narration           string    `json:"narration"`
+	BankCode            string    `json:"bankCode"`
+	BankName            string    `json:"bankName"`
+	AccountNumber       string    `json:"accountNumber"`
+	AccountNumberMasked string    `json:"accountNumberMasked"`
+	AccountName         string    `json:"accountName"`
+	IsVerified          bool      `json:"isVerified"`
+	IsActive            bool      `json:"isActive"`
+	LinkedRulesCount    int       `json:"linkedRulesCount"`
+	CreatedAt           time.Time `json:"createdAt"`
 }
 
 func (s *Server) listBeneficiaries(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.database.Query(r.Context(), `
-		SELECT b.id::text, b.name, b.category, b.relationship, b.bank_code, b.bank_name,
-		       b.account_number, b.account_name, b.is_verified, b.is_active, b.created_at,
+		SELECT b.id::text, b.name, b.category, b.relationship, COALESCE(b.narration, ''),
+		       b.bank_code, b.bank_name, b.account_number, b.account_name, b.is_verified, b.is_active, b.created_at,
 		       (SELECT COUNT(*) FROM allocation_rules ar WHERE ar.beneficiary_id = b.id AND ar.user_id = b.user_id)
 		FROM beneficiaries b
 		WHERE b.user_id = $1
@@ -118,7 +122,7 @@ func (s *Server) listBeneficiaries(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var beneficiary beneficiaryResponse
 		if err := rows.Scan(
-			&beneficiary.ID, &beneficiary.Name, &beneficiary.Category, &beneficiary.Relationship,
+			&beneficiary.ID, &beneficiary.Name, &beneficiary.Category, &beneficiary.Relationship, &beneficiary.Narration,
 			&beneficiary.BankCode, &beneficiary.BankName, &beneficiary.AccountNumber, &beneficiary.AccountName,
 			&beneficiary.IsVerified, &beneficiary.IsActive, &beneficiary.CreatedAt, &beneficiary.LinkedRulesCount,
 		); err != nil {
@@ -126,6 +130,7 @@ func (s *Server) listBeneficiaries(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to load beneficiaries"})
 			return
 		}
+		beneficiary.AccountNumberMasked = security.MaskIdentity(beneficiary.AccountNumber)
 		result = append(result, beneficiary)
 	}
 	if err := rows.Err(); err != nil {
@@ -136,6 +141,69 @@ func (s *Server) listBeneficiaries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"beneficiaries": result})
 }
 
+func (s *Server) getBeneficiary(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validUUID(id) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid beneficiary ID"})
+		return
+	}
+	uid := requestUserID(r)
+	var b beneficiaryResponse
+	err := s.database.QueryRow(r.Context(), `
+		SELECT id::text, name, category, relationship, COALESCE(narration, ''),
+		       bank_code, bank_name, account_number, account_name, is_verified, is_active, created_at
+		FROM beneficiaries WHERE id = $1 AND user_id = $2`,
+		id, uid,
+	).Scan(
+		&b.ID, &b.Name, &b.Category, &b.Relationship, &b.Narration,
+		&b.BankCode, &b.BankName, &b.AccountNumber, &b.AccountName,
+		&b.IsVerified, &b.IsActive, &b.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Beneficiary not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to load beneficiary"})
+		return
+	}
+	b.AccountNumberMasked = security.MaskIdentity(b.AccountNumber)
+
+	var totalAllocated, pendingKobo int64
+	var txCount int
+	_ = s.database.QueryRow(r.Context(), `
+		SELECT
+			COALESCE(SUM(amount_kobo) FILTER (WHERE status = 'successful'), 0)::bigint,
+			COALESCE(SUM(amount_kobo) FILTER (WHERE status IN ('pending', 'processing', 'unknown', 'reconciliation_required')), 0)::bigint,
+			COUNT(*)::int
+		FROM payment_transactions WHERE beneficiary_id = $1 AND user_id = $2`,
+		id, uid,
+	).Scan(&totalAllocated, &pendingKobo, &txCount)
+
+	rules, _ := s.loadRules(r.Context(), uid)
+	var linkedRule *allocationRuleResponse
+	for i := range rules {
+		if rules[i].BeneficiaryID != nil && *rules[i].BeneficiaryID == id {
+			linkedRule = &rules[i]
+			b.LinkedRulesCount = 1
+			break
+		}
+	}
+
+	txs, _, _ := s.queryTransactions(r.Context(), uid, txFilter{BeneficiaryID: id, Limit: 50})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"beneficiary": b,
+		"stats": map[string]any{
+			"totalAllocatedKobo": totalAllocated,
+			"pendingKobo":        pendingKobo,
+			"transferCount":      txCount,
+		},
+		"linkedRule":   linkedRule,
+		"transactions": txs,
+	})
+}
+
 func (s *Server) createBeneficiary(w http.ResponseWriter, r *http.Request) {
 	var input createBeneficiaryRequest
 	if !decodeRequest(w, r, &input) {
@@ -144,12 +212,13 @@ func (s *Server) createBeneficiary(w http.ResponseWriter, r *http.Request) {
 	input.Name = strings.TrimSpace(input.Name)
 	input.Category = strings.TrimSpace(input.Category)
 	input.Relationship = strings.TrimSpace(input.Relationship)
+	input.Narration = strings.TrimSpace(input.Narration)
 	input.BankCode = strings.TrimSpace(input.BankCode)
 	input.AccountNumber = strings.TrimSpace(input.AccountNumber)
 	if input.Category == "" {
 		input.Category = "Other"
 	}
-	if len(input.Name) < 2 || len(input.Name) > 100 || len(input.Relationship) > 60 ||
+	if len(input.Name) < 2 || len(input.Name) > 100 || len(input.Relationship) > 60 || len(input.Narration) > 100 ||
 		len(input.BankCode) < 2 || len(input.BankCode) > 20 || !validBeneficiaryCategory(input.Category) ||
 		!nubanPattern.MatchString(input.AccountNumber) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid beneficiary details"})
@@ -163,16 +232,16 @@ func (s *Server) createBeneficiary(w http.ResponseWriter, r *http.Request) {
 	var beneficiary beneficiaryResponse
 	err = s.database.QueryRow(r.Context(), `
 		INSERT INTO beneficiaries (
-			user_id, name, category, relationship, bank_code, bank_name,
+			user_id, name, category, relationship, narration, bank_code, bank_name,
 			account_number, account_name, is_verified
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
-		RETURNING id::text, name, category, relationship, bank_code, bank_name,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE)
+		RETURNING id::text, name, category, relationship, narration, bank_code, bank_name,
 		          account_number, account_name, is_verified, is_active, created_at`,
-		requestUserID(r), input.Name, input.Category, input.Relationship, account.BankCode,
+		requestUserID(r), input.Name, input.Category, input.Relationship, input.Narration, account.BankCode,
 		bankName, account.AccountNumber, account.AccountName,
 	).Scan(
-		&beneficiary.ID, &beneficiary.Name, &beneficiary.Category, &beneficiary.Relationship,
+		&beneficiary.ID, &beneficiary.Name, &beneficiary.Category, &beneficiary.Relationship, &beneficiary.Narration,
 		&beneficiary.BankCode, &beneficiary.BankName, &beneficiary.AccountNumber, &beneficiary.AccountName,
 		&beneficiary.IsVerified, &beneficiary.IsActive, &beneficiary.CreatedAt,
 	)
@@ -186,6 +255,7 @@ func (s *Server) createBeneficiary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to add beneficiary"})
 		return
 	}
+	beneficiary.AccountNumberMasked = security.MaskIdentity(beneficiary.AccountNumber)
 	writeJSON(w, http.StatusCreated, map[string]any{"beneficiary": beneficiary})
 }
 
@@ -193,6 +263,7 @@ type updateBeneficiaryRequest struct {
 	Name          *string `json:"name"`
 	Category      *string `json:"category"`
 	Relationship  *string `json:"relationship"`
+	Narration     *string `json:"narration"`
 	BankCode      *string `json:"bankCode"`
 	BankName      *string `json:"bankName"`
 	AccountNumber *string `json:"accountNumber"`
@@ -210,8 +281,8 @@ func (s *Server) updateBeneficiary(w http.ResponseWriter, r *http.Request) {
 	if !decodeRequest(w, r, &input) {
 		return
 	}
-	if input.Name == nil && input.Category == nil && input.Relationship == nil && input.BankCode == nil &&
-		input.BankName == nil && input.AccountNumber == nil && input.AccountName == nil && input.IsActive == nil {
+	if input.Name == nil && input.Category == nil && input.Relationship == nil && input.Narration == nil &&
+		input.BankCode == nil && input.BankName == nil && input.AccountNumber == nil && input.AccountName == nil && input.IsActive == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "At least one beneficiary field is required"})
 		return
 	}
@@ -233,6 +304,13 @@ func (s *Server) updateBeneficiary(w http.ResponseWriter, r *http.Request) {
 		*input.Relationship = strings.TrimSpace(*input.Relationship)
 		if len(*input.Relationship) > 60 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid beneficiary relationship"})
+			return
+		}
+	}
+	if input.Narration != nil {
+		*input.Narration = strings.TrimSpace(*input.Narration)
+		if len(*input.Narration) > 100 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Narration must be under 100 characters"})
 			return
 		}
 	}
@@ -286,21 +364,22 @@ func (s *Server) updateBeneficiary(w http.ResponseWriter, r *http.Request) {
 		SET name = COALESCE($1, name),
 		    category = COALESCE($2, category),
 		    relationship = COALESCE($3, relationship),
-		    bank_code = $4,
-		    bank_name = COALESCE($5, bank_name),
-		    account_number = $6,
-		    account_name = COALESCE($7, account_name),
-		    is_verified = $8,
-		    is_active = COALESCE($9, is_active),
+		    narration = COALESCE($4, narration),
+		    bank_code = $5,
+		    bank_name = COALESCE($6, bank_name),
+		    account_number = $7,
+		    account_name = COALESCE($8, account_name),
+		    is_verified = $9,
+		    is_active = COALESCE($10, is_active),
 		    updated_at = NOW()
-		WHERE id = $10 AND user_id = $11
-		  AND account_number = $12 AND bank_code = $13
-		RETURNING id::text, name, category, relationship, bank_code, bank_name,
+		WHERE id = $11 AND user_id = $12
+		  AND account_number = $13 AND bank_code = $14
+		RETURNING id::text, name, category, relationship, narration, bank_code, bank_name,
 		          account_number, account_name, is_verified, is_active, created_at`,
-		input.Name, input.Category, input.Relationship, bankCode, input.BankName, accountNumber, accountName,
+		input.Name, input.Category, input.Relationship, input.Narration, bankCode, input.BankName, accountNumber, accountName,
 		verified, input.IsActive, id, requestUserID(r), currentAccountNumber, currentBankCode,
 	).Scan(
-		&beneficiary.ID, &beneficiary.Name, &beneficiary.Category, &beneficiary.Relationship,
+		&beneficiary.ID, &beneficiary.Name, &beneficiary.Category, &beneficiary.Relationship, &beneficiary.Narration,
 		&beneficiary.BankCode, &beneficiary.BankName, &beneficiary.AccountNumber, &beneficiary.AccountName,
 		&beneficiary.IsVerified, &beneficiary.IsActive, &beneficiary.CreatedAt,
 	)
@@ -318,6 +397,7 @@ func (s *Server) updateBeneficiary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to update beneficiary"})
 		return
 	}
+	beneficiary.AccountNumberMasked = security.MaskIdentity(beneficiary.AccountNumber)
 	writeJSON(w, http.StatusOK, map[string]any{"beneficiary": beneficiary})
 }
 

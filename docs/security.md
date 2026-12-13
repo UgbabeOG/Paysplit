@@ -7,7 +7,7 @@
 - CORS accepts the configured origin only; HTTP responses include `nosniff`, frame denial, referrer, and no-store headers.
 - Go HTTP logs contain method, path, status, and duration, not request bodies, tokens, or provider payloads.
 - Production configuration requires provider/auth/encryption/admin settings, insists on a strong admin passcode, and locks Paystack to test-mode keys while transfer safety is unresolved.
-- Legacy TypeScript provider handling was tightened: malformed Dojah responses fail closed; raw KYC data must not be logged; HMAC lookup fingerprints use a keyed secret; public production admin bootstrap is disabled.
+- Nigerian NIN and biometric data are collected by Ninja's hosted flow rather than sent to PaySplit; provider links are restricted to Ninja's HTTPS host, and KYC status is accepted only from a server-side provider query. Public production admin bootstrap is disabled.
 
 ## Not yet implemented in Go
 

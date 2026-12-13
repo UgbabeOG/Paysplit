@@ -7,5 +7,7 @@ coverage/
 .env*
 !.env.example
 .paysplit-pgdata/
-pgdata/
-postgres-data/
+.env
+.neon
+
+.vercel
