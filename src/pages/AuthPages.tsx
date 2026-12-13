@@ -7,7 +7,7 @@ import {
   fieldCls,
   labelCls,
 } from '../components/ui.ts';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -92,7 +92,7 @@ function AuthShell({ children, wide = false }: { children: React.ReactNode; wide
 }
 
 export function LoginPage() {
-  const { config, loginLocal } = usePaySplitAuth();
+  const { config, isAuthenticated, loginLocal } = usePaySplitAuth();
   const navigate = useNavigate();
   const [serverError, setServerError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
@@ -111,6 +111,10 @@ export function LoginPage() {
         <SignIn routing="path" path="/login" fallbackRedirectUrl="/dashboard" />
       </div>
     );
+  }
+
+  if (isAuthenticated) {
+    return <Navigate to="/dashboard" replace />;
   }
 
   const onSubmit = form.handleSubmit(async (values) => {
@@ -206,7 +210,7 @@ export function LoginPage() {
 }
 
 export function RegisterPage() {
-  const { config, registerLocal } = usePaySplitAuth();
+  const { config, isAuthenticated, registerLocal } = usePaySplitAuth();
   const navigate = useNavigate();
   const [serverError, setServerError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
@@ -223,16 +227,20 @@ export function RegisterPage() {
           <AuthBrandLink />
           <ThemeToggle compact />
         </div>
-        <SignUp routing="path" path="/register" fallbackRedirectUrl="/onboarding" />
+        <SignUp routing="path" path="/register" fallbackRedirectUrl="/dashboard" />
       </div>
     );
+  }
+
+  if (isAuthenticated) {
+    return <Navigate to="/dashboard" replace />;
   }
 
   const onSubmit = form.handleSubmit(async (values) => {
     setServerError(null);
     try {
       await registerLocal(values);
-      navigate('/onboarding');
+      navigate('/dashboard');
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Unable to register');
     }
