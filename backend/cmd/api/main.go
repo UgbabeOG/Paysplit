@@ -20,7 +20,7 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/httpapi"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
 	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/dojah"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
 	"github.com/UgbabeOG/Paysplit/backend/internal/worker"
@@ -120,11 +120,11 @@ func run() error {
 		}
 		paystackClient.SetWebhookSecret(cfg.PaystackWebhookSecret)
 	}
-	var dojahClient *dojah.Client
-	if cfg.DojahAppID != "" || cfg.DojahSecretKey != "" {
-		dojahClient, err = dojah.NewClient(cfg.DojahAppID, cfg.DojahSecretKey, cfg.DojahBaseURL)
+	var ninjaClient *ninja.Client
+	if cfg.NinjaAPIKey != "" || cfg.NinjaFlowID != "" {
+		ninjaClient, err = ninja.NewClient(cfg.NinjaAPIKey, cfg.NinjaFlowID, cfg.NinjaBaseURL)
 		if err != nil {
-			return fmt.Errorf("configure Dojah KYC: %w", err)
+			return fmt.Errorf("configure Ninja KYC: %w", err)
 		}
 	}
 
@@ -137,24 +137,23 @@ func run() error {
 
 	serverAPI := httpapi.NewWithAuth(pool, cfg.CORSOrigin, logger, verifier, cfg.ClerkPublishableKey, clerkDirectory, paystackClient)
 	serverAPI.ConfigureRuntime(httpapi.RuntimeOptions{
-		SessionSecret:      cfg.SessionSecret,
-		AdminPasscode:      cfg.AdminPasscode,
-		DevAdminBootstrap:  cfg.DevAdminBootstrap,
-		AppEnv:             cfg.AppEnv,
-		AppURL:             cfg.AppURL,
-		DojahWebhookSecret: cfg.DojahWebhookSecret,
-		PaystackClient:     paystackClient,
-		Notifier:           notifier,
-		SplitService:       splitService,
+		SessionSecret:     cfg.SessionSecret,
+		AdminPasscode:     cfg.AdminPasscode,
+		DevAdminBootstrap: cfg.DevAdminBootstrap,
+		AppEnv:            cfg.AppEnv,
+		AppURL:            cfg.AppURL,
+		PaystackClient:    paystackClient,
+		Notifier:          notifier,
+		SplitService:      splitService,
 	})
 	if cfg.KYCEncryptionKey != "" || cfg.KYCHMACKey != "" {
 		secrets, err := kystore.NewSecrets(cfg.KYCEncryptionKey, cfg.KYCHMACKey)
 		if err != nil {
 			return fmt.Errorf("configure KYC encryption: %w", err)
 		}
-		serverAPI.ConfigureKYC(dojahClient, secrets)
+		serverAPI.ConfigureKYC(ninjaClient, secrets)
 	} else {
-		serverAPI.ConfigureKYC(dojahClient, kystore.Secrets{})
+		serverAPI.ConfigureKYC(ninjaClient, kystore.Secrets{})
 	}
 
 	workerDone := make(chan struct{})

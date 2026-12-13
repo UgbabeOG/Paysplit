@@ -4,7 +4,7 @@
 
 1. **Foundation** — audit existing implementation, remove runtime DB artifacts from tracking, establish Go module/config/migrations/server/health, and validate integer-kobo allocation.
 2. **Identity and profile** — Clerk JWT/JWKS validation, user mapping, ownership middleware, profile, salary setup, beneficiaries, wallets, rules, and dashboard. Add PostgreSQL integration tests before exposure.
-3. **KYC** — port state machine and supported Dojah checks, secure PII, explicit review/failure states, and no disbursement until approved.
+3. **KYC** — integrate Ninja hosted NIN verification, secure provider handoff, explicit review/failure states, and no disbursement until approved.
 4. **Financial core** — immutable double-entry postings, verified inbound payment, durable webhook dedupe, held payments, allocation execution, and reversals.
 5. **Transfers and recovery** — stable provider references, uncertainty state, provider lookup, reconciliation, leased jobs, retries, and dead-letter monitoring.
 6. **Frontend cutover** — migrate endpoint calls incrementally, preserve screens/contracts, add loading/error/empty states, and verify authoritative balances come from Go.

@@ -4,10 +4,9 @@ import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { createDatabase } from '../src/server/db/client.ts';
 import { createPaySplitApp } from '../src/server/app.ts';
-import { DojahKycProvider } from '../src/server/providers/dojah.ts';
+import { NinjaKycProvider } from '../src/server/providers/ninja.ts';
 import { NotificationService } from '../src/server/providers/resend.ts';
 import {
-  DojahVerificationAdapter,
   IntlVerificationAdapter,
   VerificationRegionRouter,
 } from '../src/server/providers/verification.ts';
@@ -77,7 +76,7 @@ async function createHarness() {
   process.env.DEV_ADMIN_BOOTSTRAP = 'true';
   const db = await createDatabase({ pgliteDir: 'memory://' });
   const paymentProvider = new ParityPaymentProvider();
-  const kycProvider = new DojahKycProvider();
+  const kycProvider = new NinjaKycProvider();
   const notifications = new NotificationService(db);
   const app = createPaySplitApp({ db, paymentProvider, kycProvider, notifications });
 
@@ -97,33 +96,74 @@ async function createHarness() {
 }
 
 test('VerificationRegionRouter dispatches Nigeria and International KYC through decoupled provider adapters', async () => {
-  const router = new VerificationRegionRouter(new DojahKycProvider(), new IntlVerificationAdapter());
+  const saved = {
+    apiKey: process.env.NINJA_API_KEY,
+    flowId: process.env.NINJA_FLOW_ID,
+    baseUrl: process.env.NINJA_BASE_URL,
+  };
+  const originalFetch = globalThis.fetch;
+  process.env.NINJA_API_KEY = 'sk_test';
+  process.env.NINJA_FLOW_ID = 'vf_test1';
+  process.env.NINJA_BASE_URL = 'https://api.sandbox.ninja.boucloud.io';
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/flows') {
+      return new Response(JSON.stringify([{
+        id: 'vf_test1',
+        status: 'active',
+        sandbox: true,
+        id_types: ['nin'],
+        rules: { fields: [
+          { field: 'first_name', match: 'exact_ci', source: 'business', required: true },
+          { field: 'last_name', match: 'exact', source: 'business', required: true },
+        ] },
+        selfie_required: true,
+        liveness_required: true,
+        selfie_threshold: 85,
+        liveness_threshold: 90,
+      }]), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      id: 'vs_test1',
+      url: 'https://www.ninja.ng/kyc/?t=opaque',
+      expires_at: '2030-01-02T03:04:05Z',
+      sandbox: true,
+    }), { status: 200 });
+  };
+  try {
+    const router = new VerificationRegionRouter(new NinjaKycProvider(), new IntlVerificationAdapter());
+    const ngRes = await router.resolve('NG').startKyc({
+      region: 'NG',
+      customerRef: 'user-test',
+      ngIdType: 'nin',
+      firstName: 'Ada',
+      lastName: 'Okafor',
+    });
+    assert.equal(ngRes.provider, 'ninja');
+    assert.equal(ngRes.status, 'in_progress');
+    assert.equal(ngRes.verificationUrl, 'https://www.ninja.ng/kyc/?t=opaque');
 
-  const ngRes = await router.resolve('NG').startKyc({
-    region: 'NG',
-    country: 'NG',
-    ngIdType: 'bvn',
-    bvn: '22222222222',
-    dob: '1993-05-12',
-    selfieBase64: 'data:image/jpeg;base64,' + 'A'.repeat(64),
-    firstName: 'Ada',
-    lastName: 'Okafor',
-  });
-  assert.equal(ngRes.provider, 'dojah');
-  assert.ok(['pending', 'verified', 'requires_review'].includes(ngRes.status));
-
-  const intlRes = await router.resolve('INTL').startKyc({
-    region: 'INTL',
-    country: 'GB',
-    documentType: 'passport',
-    documentNumber: 'P55443322',
-    dob: '1993-05-12',
-    selfieBase64: 'data:image/jpeg;base64,' + 'A'.repeat(64),
-    firstName: 'Ada',
-    lastName: 'Okafor',
-  });
-  assert.equal(intlRes.provider, 'manual_intl_review');
-  assert.equal(intlRes.status, 'pending');
+    const intlRes = await router.resolve('INTL').startKyc({
+      region: 'INTL',
+      country: 'GB',
+      documentType: 'passport',
+      documentNumber: 'P55443322',
+      dob: '1993-05-12',
+      selfieBase64: 'data:image/jpeg;base64,' + 'A'.repeat(64),
+      firstName: 'Ada',
+      lastName: 'Okafor',
+    });
+    assert.equal(intlRes.provider, 'manual_intl_review');
+    assert.equal(intlRes.status, 'pending');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (saved.apiKey === undefined) delete process.env.NINJA_API_KEY;
+    else process.env.NINJA_API_KEY = saved.apiKey;
+    if (saved.flowId === undefined) delete process.env.NINJA_FLOW_ID;
+    else process.env.NINJA_FLOW_ID = saved.flowId;
+    if (saved.baseUrl === undefined) delete process.env.NINJA_BASE_URL;
+    else process.env.NINJA_BASE_URL = saved.baseUrl;
+  }
 });
 
 test('enforces PRD parity: confirmPassword, password change + session revocation, notification prefs, wallet/beneficiary/rule detail DTOs, run-now KYC gate, and admin oversight endpoints', async () => {
