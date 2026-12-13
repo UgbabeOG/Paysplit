@@ -19,7 +19,7 @@ All core domain logic and HTTP `/api/v1/*` routes have been ported from the tran
 - **`backend/internal/splits`**: Atomic incoming salary recording, KYC-held cycles, `FOR UPDATE` split execution, per-destination 1-rule enforcement, manual `"Run Now"`, failed transfer reversals, and Wallet-to-collection withdrawals.
 - **`backend/internal/worker`**: Multi-instance safe `processing_jobs` polling (`FOR UPDATE SKIP LOCKED`), stale lease recovery (`locked_at` > 2m), uncertain transfer status reconciliation, and informational payday reminders.
 - **`backend/internal/pdf` & `backend/internal/notifications`**: Pure-Go PDF receipt/statement generator, CSV statement writer, Resend email delivery, and notification persistence.
-- **`backend/internal/httpapi`**: Full REST API parity with the Express bridge (`auth_routes`, `user_routes`, `wallet_routes`, `beneficiary_routes`, `kyc_routes`, `kyc_webhook`, `payment_webhook`, `allocation_routes`, `rule_mutations`, `cycle_tx_routes`, `admin_routes`), plus CORS allowlisting, security headers, strict JSON decoding (`DisallowUnknownFields`), and per-IP rate limiting.
+- **`backend/internal/httpapi`**: Full REST API parity with the Express bridge (`auth_routes`, `user_routes`, `wallet_routes`, `beneficiary_routes`, `kyc_routes`, `payment_webhook`, `allocation_routes`, `rule_mutations`, `cycle_tx_routes`, `admin_routes`), plus CORS allowlisting, security headers, strict JSON decoding (`DisallowUnknownFields`), and per-IP rate limiting.
 
 ## Compatibility Notes
 
