@@ -11,7 +11,7 @@ import (
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/dojah"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 )
@@ -154,9 +154,6 @@ func TestAuthConfigLocalModeAndUserAdminJWTIsolation(t *testing.T) {
 
 func TestWebhooksAndRateLimiterFailClosed(t *testing.T) {
 	server := New(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	server.ConfigureRuntime(RuntimeOptions{
-		DojahWebhookSecret: "dojah_secret",
-	})
 
 	// Paystack webhook without configured client -> 503
 	payReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/payments", strings.NewReader(`{"event":"charge.success"}`))
@@ -164,15 +161,6 @@ func TestWebhooksAndRateLimiterFailClosed(t *testing.T) {
 	server.Handler().ServeHTTP(payRes, payReq)
 	if payRes.Code != http.StatusServiceUnavailable && payRes.Code != http.StatusUnauthorized {
 		t.Fatalf("unconfigured paystack webhook status = %d, want 503 or 401", payRes.Code)
-	}
-
-	// Dojah webhook with invalid signature -> 401
-	kycReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/kyc", strings.NewReader(`{"reference":"r1","status":"approved"}`))
-	kycReq.Header.Set("x-dojah-signature", "bad_signature")
-	kycRes := httptest.NewRecorder()
-	server.Handler().ServeHTTP(kycRes, kycReq)
-	if kycRes.Code != http.StatusUnauthorized {
-		t.Fatalf("invalid dojah signature status = %d, want 401", kycRes.Code)
 	}
 
 	// Rate limiter enforces 429 after limit exhausted
@@ -201,15 +189,15 @@ func TestTypedNilProviderClientsAreNotConfigured(t *testing.T) {
 		SessionSecret: strings.Repeat("s", 40),
 		AppEnv:        "test",
 	})
-	var nilDojah *dojah.Client
-	server.ConfigureKYC(nilDojah, kystore.Secrets{})
+	var nilNinja *ninja.Client
+	server.ConfigureKYC(nilNinja, kystore.Secrets{})
 
 	healthReq := httptest.NewRequest(http.MethodGet, "/health", nil)
 	healthRes := httptest.NewRecorder()
 	server.Handler().ServeHTTP(healthRes, healthReq)
 	if healthRes.Code != http.StatusOK ||
 		!strings.Contains(healthRes.Body.String(), `"paystackConfigured":false`) ||
-		!strings.Contains(healthRes.Body.String(), `"dojahConfigured":false`) {
+		!strings.Contains(healthRes.Body.String(), `"ninjaConfigured":false`) {
 		t.Fatalf("health = %d %q, want providers reported unconfigured", healthRes.Code, healthRes.Body.String())
 	}
 

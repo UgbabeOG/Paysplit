@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { createDatabase } from '../src/server/db/client.ts';
 import { createPaySplitApp } from '../src/server/app.ts';
-import { DojahKycProvider } from '../src/server/providers/dojah.ts';
+import { NinjaKycProvider } from '../src/server/providers/ninja.ts';
 import { NotificationService } from '../src/server/providers/resend.ts';
 import { reconcileUserBalances } from '../src/server/domain/ledgerService.ts';
 import { SalarySplitService } from '../src/server/domain/salarySplitService.ts';
@@ -139,7 +139,7 @@ async function startTestHarness() {
   process.env.DEV_ADMIN_BOOTSTRAP = 'true';
   const db = await createDatabase({ pgliteDir: 'memory://' });
   const paymentProvider = new TestPaymentProvider();
-  const kycProvider = new DojahKycProvider();
+  const kycProvider = new NinjaKycProvider();
   const notifications = new NotificationService(db);
   const app = createPaySplitApp({ db, paymentProvider, kycProvider, notifications });
 
@@ -877,43 +877,22 @@ test('covers email verification, international KYC, beneficiary resolution, mult
   }
 });
 
-test('covers concurrent split execution, NG BVN/NIN choice, full rule edit, destination delete guard, PDFs, export, password reset, worker, and admin KPIs/profile', async () => {
+test('covers concurrent split execution, hosted Ninja KYC gating, full rule edit, destination delete guard, PDFs, export, password reset, worker, and admin KPIs/profile', async () => {
   const h = await startTestHarness();
 
   try {
-    // 1. Register user and verify BVN-only & NIN-only validation paths
+    // 1. Register user and ensure Nigerian KYC does not proceed without Ninja
     const u = await registerUser(h.baseUrl, 'prd@example.com');
 
-    const bvnOnlyKyc = await fetch(`${h.baseUrl}/api/v1/kyc/initiate`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kycRegion: 'NG',
-        ngIdType: 'bvn',
-        bvn: '22222222222',
-        dob: '1992-03-10',
-        selfieBase64: 'data:image/jpeg;base64,' + 'A'.repeat(64),
-      }),
-    });
-    assert.equal(bvnOnlyKyc.status, 202);
-    const bvnBody = (await bvnOnlyKyc.json()) as { status: string; ngIdType: string };
-    assert.equal(bvnBody.ngIdType, 'bvn');
-    assert.equal(bvnBody.status, 'pending');
-
-    const ninOnlyKyc = await fetch(`${h.baseUrl}/api/v1/kyc/initiate`, {
+    const kycStart = await fetch(`${h.baseUrl}/api/v1/kyc/initiate`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${u.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         kycRegion: 'NG',
         ngIdType: 'nin',
-        nin: '70123456789',
-        dob: '1992-03-10',
-        selfieBase64: 'data:image/jpeg;base64,' + 'B'.repeat(64),
       }),
     });
-    assert.equal(ninOnlyKyc.status, 202);
-    const ninBody = (await ninOnlyKyc.json()) as { ngIdType: string };
-    assert.equal(ninBody.ngIdType, 'nin');
+    assert.equal(kycStart.status, 503);
 
     // Verify KYC directly for split concurrency & PDF tests
     await h.db.query(`UPDATE kyc_records SET status = 'verified', verified_at = NOW() WHERE user_id = $1`, [u.user.id]);
