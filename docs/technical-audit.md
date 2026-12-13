@@ -17,10 +17,10 @@ Audit of the checked-out `main` branch and repository state during the Go migrat
 | Finding | Evidence / action | Current status |
 |---|---|---|
 | PostgreSQL runtime data was tracked under `.paysplit-pgdata/` (~887 files, ~35 MB) | Runtime database files are ignored and removal from the Git index is staged. Historical blobs still exist in Git history. | Partial until cleanup commit and repository-side history review |
-| Fake BVN selfie verification | Removed the length-only success path; the legacy TypeScript adapter now calls the documented Dojah BVN selfie route and requires explicit match/confidence evidence. | Fixed in legacy adapter; not yet migrated to Go |
-| Dojah fail-open parsing | Mandatory response fields now require explicit valid values; malformed status responses return provider errors. | Improved in legacy adapter; Go KYC is not implemented |
+| KYC provider changed from Dojah | Replaced the runtime adapter with a Ninja-hosted NIN, name-match, selfie, and liveness flow; identity data is entered on Ninja and only server-queried results can verify a user. | Implemented; provider contract still needs official-doc confirmation and sandbox certification |
+| Ninja integration contract not officially verified | The documentation site could not be resolved from this environment; the implementation follows a public, non-official integration example and is documented as not production-certified. | Requires owner confirmation against current Ninja docs |
 | Admin bootstrap without passcode / race | Public production bootstrap is disabled; development bootstrap requires opt-in and uses a database lock. | Improved in legacy API; Go admin/auth is not implemented |
-| KYC-incomplete incoming salary was discarded | Legacy webhook now records verified inbound salary and leaves it held pending KYC. | Improved in legacy API; Go webhook is not implemented |
+| KYC-incomplete incoming salary was discarded | The API records verified inbound salary and leaves it held pending KYC. | Improved; provider certification remains pending |
 | Transfer timeout was treated as failure | Legacy transfer service retains the reference and tracks uncertain state instead of blindly retrying. | Improved but needs broader state-machine/integration tests |
 | Background jobs could be claimed concurrently or stranded | Legacy worker now atomically claims jobs, uses leases, and retries with a bound. | Improved but needs PostgreSQL crash-recovery tests |
 | Paystack transfers draw from provider `balance` | That does not prove user-level segregation. Paystack official docs were inaccessible (403); do not infer per-user custody or production settlement behavior. | Blocking financial/provider risk; live disbursement must remain disabled |

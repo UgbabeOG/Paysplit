@@ -7,7 +7,7 @@ export interface AuthConfigResponse {
   clerkPublishableKey: string | null;
   providers: {
     paystackConfigured: boolean;
-    dojahConfigured: boolean;
+    ninjaConfigured: boolean;
     resendConfigured: boolean;
     databaseMode: 'postgres' | 'pglite';
   };
