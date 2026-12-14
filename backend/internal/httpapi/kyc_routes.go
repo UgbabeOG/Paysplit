@@ -18,6 +18,7 @@ import (
 
 var (
 	datePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	ninPattern  = regexp.MustCompile(`^\d{11}$`)
 )
 
 type kycStatusResponse struct {
@@ -226,8 +227,9 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 	if input.NGIDType == "" {
 		input.NGIDType = "nin"
 	}
-	if input.NGIDType != "nin" || strings.TrimSpace(input.NIN) != "" || strings.TrimSpace(input.BVN) != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Nigerian identity details must be entered securely in Ninja verification"})
+	input.NIN = strings.TrimSpace(input.NIN)
+	if input.NGIDType != "nin" || strings.TrimSpace(input.BVN) != "" || !ninPattern.MatchString(input.NIN) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter a valid 11-digit NIN"})
 		return
 	}
 	if s.ninja == nil || !s.ninja.IsConfigured() {
@@ -243,57 +245,98 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to complete KYC submission"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	link, err := s.ninja.CreateVerificationLink(ctx, uid, firstName, lastName)
-	if err != nil {
-		s.logger.Error("ninja_kyc_link_create_failed", "error", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Unable to start Ninja identity verification"})
+	firstName = strings.TrimSpace(firstName)
+	lastName = strings.TrimSpace(lastName)
+	if firstName == "" || lastName == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Add your first and last name to your profile before NIN verification"})
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	result, err := s.ninja.VerifyNIN(ctx, input.NIN, firstName, lastName)
+	if err != nil {
+		s.logger.Error("ninja_nin_verification_failed", "error", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "NIN verification is temporarily unavailable"})
+		return
+	}
+
+	status, providerCode, rejectionReason := "rejected", "NIN_NOT_FOUND", "Ninja could not find this NIN"
+	if result.Found {
+		switch {
+		case result.Verified:
+			status, providerCode, rejectionReason = "verified", "VERIFIED", ""
+		case result.Recommendation == "review":
+			status, providerCode, rejectionReason = "requires_review", "REVIEW", "Ninja requires additional identity review"
+		default:
+			providerCode, rejectionReason = "NIN_MISMATCH", "The NIN did not match the name on your PaySplit profile"
+		}
+	} else if result.Status == "suspended" {
+		providerCode, rejectionReason = "NIN_SUSPENDED", "Ninja reported this NIN as suspended"
+	}
+	ninHash := ""
+	if s.kycSecretsOK {
+		ninHash = s.kycSecrets.Fingerprint(input.NIN)
+	}
+	ninMasked := kystore.Mask(input.NIN)
 	_, err = s.database.Exec(r.Context(), `
 		INSERT INTO kyc_records (
 			user_id, status, kyc_region, ng_id_type, nin_masked, nin_encrypted, nin_hash,
-			bvn_masked, bvn_encrypted, bvn_hash, dob, liveness_status, provider, provider_reference,
-			provider_code, rejection_reason
+			bvn_masked, bvn_encrypted, bvn_hash, document_type, document_masked, document_encrypted,
+			dob, liveness_status, liveness_confidence, provider, provider_reference, provider_code,
+			rejection_reason, verified_at
 		)
-		VALUES ($1, 'in_progress', 'NG', 'nin', '', '', '', '', '', '', '', 'submitted', 'ninja', $2, 'PENDING', '')
+		VALUES ($1, $2, 'NG', 'nin', $3, '', $4, '', '', '', '', '', '', '', 'not_started', NULL, 'ninja', '', $5, $6, CASE WHEN $2 = 'verified' THEN NOW() ELSE NULL END)
 		ON CONFLICT (user_id) DO UPDATE SET
-			status = 'in_progress',
+			status = EXCLUDED.status,
 			kyc_region = 'NG',
 			ng_id_type = 'nin',
-			nin_masked = '',
+			nin_masked = EXCLUDED.nin_masked,
 			nin_encrypted = '',
-			nin_hash = '',
+			nin_hash = EXCLUDED.nin_hash,
 			bvn_masked = '',
 			bvn_encrypted = '',
 			bvn_hash = '',
+			document_type = '',
+			document_masked = '',
+			document_encrypted = '',
 			dob = '',
-			liveness_status = 'submitted',
+			liveness_status = 'not_started',
+			liveness_confidence = NULL,
 			provider = 'ninja',
-			provider_reference = EXCLUDED.provider_reference,
-			provider_code = 'PENDING',
-			rejection_reason = '',
-			verified_at = NULL,
+			provider_reference = '',
+			provider_code = EXCLUDED.provider_code,
+			rejection_reason = EXCLUDED.rejection_reason,
+			verified_at = EXCLUDED.verified_at,
 			updated_at = NOW()`,
-		uid, link.ID,
+		uid, status, ninMasked, ninHash, providerCode, rejectionReason,
 	)
 	if err != nil {
 		s.logger.Error("kyc_nigeria_store_failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to store KYC submission"})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status": "in_progress", "kycRegion": "NG", "ngIdType": "nin",
-		"provider": "ninja", "providerReference": link.ID,
-		"verificationUrl": link.URL, "expiresAt": link.ExpiresAt,
-		"livenessStatus": "submitted",
-		"message":        "Continue verification securely on Ninja, then return here to refresh your status.",
+	if status == "verified" && s.splits != nil {
+		if err := s.splits.EnqueueHeldSalaryCycles(r.Context(), uid); err != nil {
+			s.logger.Error("held_salary_cycle_enqueue_failed", "user_id", uid, "error", err)
+		}
+	}
+	message := "Your NIN could not be verified. Check it and your profile name, then try again."
+	if status == "verified" {
+		message = "Your NIN and profile-name match were verified. Liveness is not collected for this check."
+	} else if status == "requires_review" {
+		message = "Your NIN needs additional review before financial actions can be enabled."
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": status, "kycRegion": "NG", "ngIdType": "nin",
+		"ninMasked": ninMasked, "provider": "ninja", "providerCode": providerCode,
+		"providerCodeExplanation": kystore.ExplainProviderCode(providerCode),
+		"rejectionReason":         rejectionReason, "livenessStatus": "not_started",
+		"message": message,
 	})
 }
 
 func (s *Server) callbackKYC(w http.ResponseWriter, r *http.Request) {
-	if s.ninja == nil || !s.ninja.IsConfigured() {
+	if s.ninja == nil || !s.ninja.HasHostedFlow() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Ninja KYC verification is not configured"})
 		return
 	}

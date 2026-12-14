@@ -82,7 +82,7 @@ export function LandingPage() {
                 </h1>
                 <p className="mt-5 text-base sm:text-lg text-white/75 leading-relaxed max-w-xl">
                   Receive your monthly salary into a dedicated Paystack virtual collection account.
-                  PaySplit verifies the credit, enforces BVN, NIN, and liveness compliance, calculates
+                  PaySplit verifies the credit, enforces NIN identity checks and international document/liveness review, and calculates
                   fixed and percentage rules in integer kobo, and settles wallets and beneficiaries automatically.
                 </p>
 

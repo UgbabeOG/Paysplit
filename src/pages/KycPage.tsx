@@ -66,12 +66,12 @@ export function KycPage() {
   const [documentType, setDocumentType] = useState<'passport' | 'national_id' | 'drivers_license'>('passport');
   const [documentNumber, setDocumentNumber] = useState('');
   const [dob, setDob] = useState('');
+  const [nin, setNin] = useState('');
 
   const [selfieDataUrl, setSelfieDataUrl] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [verificationUrl, setVerificationUrl] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [outcomeModal, setOutcomeModal] = useState<{
     status: string;
@@ -188,6 +188,10 @@ export function KycPage() {
 
   const handleSubmitAllKyc = async () => {
     setFeedback(null);
+    if (kycRegion === 'NG' && !/^\d{11}$/.test(nin.trim())) {
+      setFeedback({ type: 'error', text: 'Enter your 11-digit NIN.' });
+      return;
+    }
     if (kycRegion === 'INTL' && !selfieDataUrl) {
       setFeedback({ type: 'error', text: 'Capture a live camera selfie inside the oval frame before submitting.' });
       return;
@@ -201,6 +205,7 @@ export function KycPage() {
           ? {
               kycRegion: 'NG',
               ngIdType: 'nin',
+              nin: nin.trim(),
             }
           : {
               kycRegion: 'INTL',
@@ -214,9 +219,9 @@ export function KycPage() {
       const res = await apiFetch<{
         status: string;
         providerCode?: string;
+        ninMasked?: string;
         message?: string;
         rejectionReason?: string;
-        verificationUrl?: string;
       }>('/api/v1/kyc/initiate', {
         method: 'POST',
         token,
@@ -226,20 +231,14 @@ export function KycPage() {
       await queryClient.invalidateQueries({ queryKey: ['kyc-status'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
 
-      if (res.verificationUrl) {
-        setVerificationUrl(res.verificationUrl);
-        setFeedback({
-          type: 'success',
-          text: res.message || 'Ninja verification link created. Open it below to continue.',
-        });
-        return;
-      }
       setOutcomeModal({
         status: res.status,
         providerCode: res.providerCode,
         message:
           res.status === 'verified'
-            ? 'Your identity and liveness verification have been approved. Collection accounts and salary disbursements are now unlocked.'
+            ? kycRegion === 'NG'
+              ? 'Your NIN and profile-name match were verified. Liveness is not collected for this check.'
+              : 'Your identity and liveness verification have been approved. Collection accounts and salary disbursements are now unlocked.'
             : res.message ||
               res.rejectionReason ||
               `Your submission status is ${res.status.replaceAll('_', ' ')}.`,
@@ -251,6 +250,7 @@ export function KycPage() {
         text: err instanceof Error ? err.message : 'KYC submission failed',
       });
     } finally {
+      if (kycRegion === 'NG') setNin('');
       setSubmitting(false);
     }
   };
@@ -272,7 +272,7 @@ export function KycPage() {
   const stepsMeta = [
     { id: 1 as const, label: 'Profile Basics' },
     { id: 2 as const, label: 'Identity Verification' },
-    { id: 3 as const, label: kycRegion === 'NG' ? 'Ninja Verification' : 'Biometrics Liveness' },
+    { id: 3 as const, label: kycRegion === 'NG' ? 'NIN Verification' : 'Biometrics Liveness' },
   ];
 
   return (
@@ -280,7 +280,7 @@ export function KycPage() {
       title="Complete KYC"
       breadcrumb="Dashboard / Onboarding & Compliance"
       action={
-        data?.providerReference ? (
+        data?.kycRegion === 'NG' && data.providerReference && data.livenessStatus === 'submitted' ? (
           <button type="button" onClick={handleRefreshStatus} className={btnSecondarySmCls}>
             <RefreshCw className="w-3.5 h-3.5" />
             Refresh Provider Status
@@ -327,11 +327,7 @@ export function KycPage() {
                   <div>
                     <div className="text-ink-3">NIN Verification</div>
                     <div className="font-mono font-medium text-ink">
-                      {data.providerReference
-                        ? data.provider === 'ninja'
-                          ? 'Submitted securely on Ninja'
-                          : `Recorded by ${data.provider.toUpperCase()}`
-                        : 'Not submitted'}
+                      {data.ninMasked || 'Not submitted'}
                     </div>
                   </div>
                 </>
@@ -345,7 +341,11 @@ export function KycPage() {
               )}
               <div>
                 <div className="text-ink-3">Liveness</div>
-                <StatusText status={data.livenessStatus} />
+                {data.kycRegion === 'NG' ? (
+                  <div className="font-medium text-ink">Not required</div>
+                ) : (
+                  <StatusText status={data.livenessStatus} />
+                )}
               </div>
             </div>
           </div>
@@ -398,7 +398,9 @@ export function KycPage() {
                 </div>
 
                 <p className="text-xs text-ink-3 leading-relaxed">
-                  Nigerian identity numbers and biometrics are entered directly with Ninja, not stored by PaySplit.
+                  {kycRegion === 'NG'
+                    ? 'Your NIN is sent securely to Ninja for a registry and profile-name check. PaySplit keeps only a masked copy.'
+                    : 'International identity details and a live selfie are submitted for compliance review.'}
                 </p>
               </div>
 
@@ -514,7 +516,7 @@ export function KycPage() {
                         >
                           <div>
                             <div className="text-sm font-semibold text-ink">Nigeria Identity</div>
-                            <div className="text-xs text-ink-3 mt-0.5">NIN, selfie, and liveness (Ninja)</div>
+                            <div className="text-xs text-ink-3 mt-0.5">NIN registry and profile-name check</div>
                           </div>
                           <span
                             className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${
@@ -552,7 +554,8 @@ export function KycPage() {
                         <div className="rounded-xl border border-line bg-app p-4">
                           <h3 className="text-sm font-semibold text-ink">Verify securely with Ninja</h3>
                           <p className="mt-1 text-sm text-ink-3">
-                            Continue to Ninja to enter your NIN and complete identity, selfie, and liveness checks. PaySplit does not collect or store your NIN or selfie.
+                            Enter your NIN for a secure registry and profile-name check. PaySplit stores only a masked
+                            NIN and the verification result; no selfie or liveness check is performed.
                           </p>
                         </div>
                       ) : (
@@ -607,7 +610,7 @@ export function KycPage() {
                     </div>
 
                     <button type="submit" className={`${btnPrimaryCls} w-full`}>
-                      {kycRegion === 'NG' ? 'Continue to Ninja Verification' : 'Continue to Biometrics Liveness'}
+                      {kycRegion === 'NG' ? 'Continue to NIN Verification' : 'Continue to Biometrics Liveness'}
                     </button>
                   </form>
                 )}
@@ -617,26 +620,30 @@ export function KycPage() {
                     {kycRegion === 'NG' ? (
                       <div className="space-y-4">
                         <div>
-                          <h2 className="text-xl font-bold text-ink">Complete verification on Ninja</h2>
+                          <h2 className="text-xl font-bold text-ink">Verify Nigerian NIN</h2>
                           <p className="mt-1 text-sm text-ink-3">
-                            Ninja will securely collect your NIN and perform the configured identity and liveness checks. Your verification link expires after 24 hours.
+                            Ninja will compare your NIN with the first and last names on your PaySplit profile. Your full NIN is not retained by PaySplit.
                           </p>
                         </div>
-                        {verificationUrl && (
-                          <a
-                            href={verificationUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className={`${btnPrimaryCls} w-full`}
-                          >
-                            Open Ninja Verification
-                          </a>
-                        )}
-                        {data.providerReference && data.status !== 'verified' && (
-                          <p className="text-xs text-ink-3">
-                            After completing verification, return here and select “Refresh Provider Status”.
+                        <div>
+                          <label htmlFor="kyc-nin" className={labelCls}>
+                            11-digit NIN *
+                          </label>
+                          <input
+                            id="kyc-nin"
+                            type="password"
+                            inputMode="numeric"
+                            autoComplete="new-password"
+                            maxLength={11}
+                            value={nin}
+                            onChange={(e) => setNin(e.target.value)}
+                            placeholder="Enter your 11-digit NIN"
+                            className={`${fieldCls} font-mono`}
+                          />
+                          <p className="mt-1 text-xs text-ink-3">
+                            Use the name shown on your NIN record in your PaySplit profile.
                           </p>
-                        )}
+                        </div>
                       </div>
                     ) : (
                     <div className="space-y-4">
@@ -723,14 +730,18 @@ export function KycPage() {
 
                     <button
                       type="button"
-                      disabled={submitting || (kycRegion === 'INTL' && !selfieDataUrl)}
+                      disabled={
+                        submitting ||
+                        (kycRegion === 'NG' && !/^\d{11}$/.test(nin.trim())) ||
+                        (kycRegion === 'INTL' && !selfieDataUrl)
+                      }
                       onClick={() => void handleSubmitAllKyc()}
                       className={`${btnPrimaryCls} w-full`}
                     >
                       {submitting
                         ? 'Starting Verification...'
                         : kycRegion === 'NG'
-                          ? verificationUrl ? 'Create a New Ninja Link' : 'Start Ninja Verification'
+                          ? 'Verify NIN'
                           : 'Submit KYC Verification'}
                     </button>
                   </div>
@@ -744,7 +755,15 @@ export function KycPage() {
       {/* KYC Outcome Modal matching design 22.54.09.png */}
       {outcomeModal && (
         <ModalFrame
-          title={outcomeModal.status === 'verified' ? 'Identity Approved' : 'Verification Submitted'}
+          title={
+            outcomeModal.status === 'verified'
+              ? 'Identity Approved'
+              : outcomeModal.status === 'rejected'
+                ? 'NIN Not Verified'
+                : outcomeModal.status === 'requires_review'
+                  ? 'Review Required'
+                  : 'Verification Submitted'
+          }
           onClose={() => setOutcomeModal(null)}
           maxWidth="max-w-md"
         >

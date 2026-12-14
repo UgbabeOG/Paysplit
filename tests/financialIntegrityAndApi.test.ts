@@ -177,6 +177,99 @@ async function registerUser(baseUrl: string, email: string) {
   return (await res.json()) as { token: string; user: { id: string; email: string } };
 }
 
+test('direct Nigerian KYC returns a synchronous result and persists only a masked NIN', async () => {
+  const saved = {
+    apiKey: process.env.NINJA_API_KEY,
+    secretKey: process.env.NINJA_API_SECRET_KEY,
+    flowId: process.env.NINJA_FLOW_ID,
+    baseUrl: process.env.NINJA_BASE_URL,
+    apiBaseUrl: process.env.NINJA_API_BASE_URL,
+  };
+  const originalFetch = globalThis.fetch;
+  process.env.NINJA_API_KEY = 'sk_test';
+  delete process.env.NINJA_API_SECRET_KEY;
+  delete process.env.NINJA_FLOW_ID;
+  process.env.NINJA_BASE_URL = 'https://api.sandbox.ninja.boucloud.io';
+  delete process.env.NINJA_API_BASE_URL;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname !== '/api/identity/identify') {
+      return originalFetch(input, init);
+    }
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      idType: 'nin',
+      mode: 'verify',
+      idNumber: '12345678901',
+      firstName: 'Ada',
+      lastName: 'Okafor',
+    });
+    return new Response(JSON.stringify({
+      found: true,
+      verified: true,
+      status: 'found',
+      recommendation: 'accept',
+      score: 1,
+    }), { status: 200 });
+  };
+  const h = await startTestHarness();
+
+  try {
+    const user = await registerUser(h.baseUrl, 'nin-verification@example.com');
+    const response = await fetch(`${h.baseUrl}/api/v1/kyc/initiate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${user.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kycRegion: 'NG', ngIdType: 'nin', nin: '12345678901' }),
+    });
+    const responseText = await response.text();
+    assert.equal(response.status, 200);
+    assert.equal(responseText.includes('12345678901'), false);
+    const result = JSON.parse(responseText) as { status: string; ninMasked: string; livenessStatus: string };
+    assert.equal(result.status, 'verified');
+    assert.equal(result.ninMasked, '*******8901');
+    assert.equal(result.livenessStatus, 'not_started');
+
+    const stored = await h.db.query<{
+      status: string;
+      nin_masked: string;
+      nin_encrypted: string;
+      nin_hash: string;
+      liveness_status: string;
+      provider_reference: string;
+    }>(
+      `SELECT status, nin_masked, nin_encrypted, nin_hash, liveness_status, provider_reference
+       FROM kyc_records WHERE user_id = $1`,
+      [user.user.id],
+    );
+    assert.equal(stored.rows[0].status, 'verified');
+    assert.equal(stored.rows[0].nin_masked, '*******8901');
+    assert.equal(stored.rows[0].nin_encrypted, '');
+    assert.match(stored.rows[0].nin_hash, /^[a-f0-9]{64}$/);
+    assert.equal(stored.rows[0].liveness_status, 'not_started');
+    assert.equal(stored.rows[0].provider_reference, '');
+
+    const statusResponse = await fetch(`${h.baseUrl}/api/v1/kyc/status`, {
+      headers: { Authorization: `Bearer ${user.token}` },
+    });
+    const statusText = await statusResponse.text();
+    assert.equal(statusResponse.status, 200);
+    assert.equal(statusText.includes('12345678901'), false);
+    assert.ok(statusText.includes('*******8901'));
+  } finally {
+    await h.close();
+    globalThis.fetch = originalFetch;
+    if (saved.apiKey === undefined) delete process.env.NINJA_API_KEY;
+    else process.env.NINJA_API_KEY = saved.apiKey;
+    if (saved.secretKey === undefined) delete process.env.NINJA_API_SECRET_KEY;
+    else process.env.NINJA_API_SECRET_KEY = saved.secretKey;
+    if (saved.flowId === undefined) delete process.env.NINJA_FLOW_ID;
+    else process.env.NINJA_FLOW_ID = saved.flowId;
+    if (saved.baseUrl === undefined) delete process.env.NINJA_BASE_URL;
+    else process.env.NINJA_BASE_URL = saved.baseUrl;
+    if (saved.apiBaseUrl === undefined) delete process.env.NINJA_API_BASE_URL;
+    else process.env.NINJA_API_BASE_URL = saved.apiBaseUrl;
+  }
+});
+
 test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger balance, idempotency, retries & reversals', async () => {
   const h = await startTestHarness();
 
@@ -877,7 +970,7 @@ test('covers email verification, international KYC, beneficiary resolution, mult
   }
 });
 
-test('covers concurrent split execution, hosted Ninja KYC gating, full rule edit, destination delete guard, PDFs, export, password reset, worker, and admin KPIs/profile', async () => {
+test('covers concurrent split execution, direct Ninja KYC gating, full rule edit, destination delete guard, PDFs, export, password reset, worker, and admin KPIs/profile', async () => {
   const h = await startTestHarness();
 
   try {
@@ -890,6 +983,7 @@ test('covers concurrent split execution, hosted Ninja KYC gating, full rule edit
       body: JSON.stringify({
         kycRegion: 'NG',
         ngIdType: 'nin',
+        nin: '12345678901',
       }),
     });
     assert.equal(kycStart.status, 503);

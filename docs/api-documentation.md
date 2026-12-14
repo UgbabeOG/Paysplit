@@ -31,8 +31,8 @@ All authenticated user endpoints require `Authorization: Bearer <user_token>` (`
 
 ## Nigeria & International KYC
 - `GET /api/v1/kyc/status` — KYC status, provider reference, `providerCode`, and `livenessStatus`
-- `POST /api/v1/kyc/initiate` — For Nigeria, create a hosted Ninja NIN verification link (NIN and selfie are entered directly on Ninja); for International KYC, accept `country`, `documentType`, `documentNumber`, `dob`, and `selfieBase64`
-- `POST /api/v1/kyc/callback` — Authenticated server-side Ninja status refresh; only an explicit completed/verified result unlocks financial actions
+- `POST /api/v1/kyc/initiate` — For Nigeria, accept an 11-digit `nin` and verify it directly with Ninja against the profile first/last name (no liveness); for International KYC, accept `country`, `documentType`, `documentNumber`, `dob`, and `selfieBase64`
+- `POST /api/v1/kyc/callback` — Legacy hosted-flow status refresh; direct Nigerian NIN checks return their result synchronously
 
 ## Beneficiaries, Internal Wallets & Allocation Rules
 - `GET /api/v1/banks` — Active Nigerian bank codes from Paystack

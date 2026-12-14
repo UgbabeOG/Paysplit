@@ -126,7 +126,6 @@ func Load() (Config, error) {
 			"CLERK_SECRET_KEY":           cfg.ClerkSecretKey,
 			"VITE_CLERK_PUBLISHABLE_KEY": cfg.ClerkPublishableKey,
 			"NINJA_API_KEY":              cfg.NinjaAPIKey,
-			"NINJA_FLOW_ID":              cfg.NinjaFlowID,
 			"PAYSTACK_SECRET_KEY":        cfg.PaystackKey,
 			"KYC_ENCRYPTION_KEY":         cfg.KYCEncryptionKey,
 			"KYC_HMAC_KEY":               cfg.KYCHMACKey,

@@ -23,14 +23,25 @@ export type NinjaVerification = {
   liveness_score?: number | null;
 };
 
+export type NinjaIdentityVerification = {
+  found: boolean;
+  verified: boolean;
+  status?: 'not_found' | 'suspended' | 'found' | '';
+  recommendation?: 'accept' | 'review' | 'reject' | '';
+  score?: number | null;
+};
+
 const FLOW_ID_PATTERN = /^vf_[A-Za-z0-9]+$/;
 const VERIFICATION_ID_PATTERN = /^vs_[A-Za-z0-9]+$/;
+const NIN_PATTERN = /^\d{11}$/;
 
 export class NinjaKycProvider {
-  private readonly apiKey = process.env.NINJA_API_KEY?.trim() || '';
+  private readonly apiKey =
+    process.env.NINJA_API_KEY?.trim() || process.env.NINJA_API_SECRET_KEY?.trim() || '';
   private readonly flowId = process.env.NINJA_FLOW_ID?.trim() || '';
   private readonly baseURL = (
     process.env.NINJA_BASE_URL?.trim() ||
+    process.env.NINJA_API_BASE_URL?.trim() ||
     (process.env.NODE_ENV === 'production'
       ? 'https://api.ninja.boucloud.io'
       : 'https://api.sandbox.ninja.boucloud.io')
@@ -56,7 +67,58 @@ export class NinjaKycProvider {
   }
 
   public isConfigured(): boolean {
+    return Boolean(this.apiKey);
+  }
+
+  public hasHostedFlow(): boolean {
     return Boolean(this.apiKey && FLOW_ID_PATTERN.test(this.flowId));
+  }
+
+  public async verifyNIN(input: {
+    nin: string;
+    firstName: string;
+    lastName: string;
+  }): Promise<NinjaIdentityVerification> {
+    if (!this.isConfigured()) {
+      throw new ProviderCredentialsMissingError('Ninja', ['NINJA_API_KEY']);
+    }
+    const nin = input.nin.trim();
+    const firstName = input.firstName.trim();
+    const lastName = input.lastName.trim();
+    if (!NIN_PATTERN.test(nin) || !firstName || !lastName || firstName.length > 100 || lastName.length > 100) {
+      throw new ProviderApiError('ninja', 400, 'NIN verification requires an 11-digit NIN and account first and last names.', 'INVALID_NIN_INPUT');
+    }
+    const result = await this.request<NinjaIdentityVerification>('POST', '/api/identity/identify', {
+      idType: 'nin',
+      mode: 'verify',
+      idNumber: nin,
+      firstName,
+      lastName,
+    });
+    if (typeof result.found !== 'boolean' || typeof result.verified !== 'boolean') {
+      throw new ProviderApiError('ninja', 502, 'Ninja returned an invalid NIN verification result.', 'MALFORMED_RESPONSE');
+    }
+    if (!result.found) {
+      if (
+        result.verified ||
+        (result.status !== undefined && result.status !== '' && !['not_found', 'suspended'].includes(result.status))
+      ) {
+        throw new ProviderApiError('ninja', 502, 'Ninja returned an invalid NIN verification result.', 'MALFORMED_RESPONSE');
+      }
+      return result;
+    }
+    if (
+      (result.status !== undefined && result.status !== '' && result.status !== 'found') ||
+      typeof result.score !== 'number' ||
+      !Number.isFinite(result.score) ||
+      result.score < 0 ||
+      result.score > 1 ||
+      !['accept', 'review', 'reject'].includes(result.recommendation ?? '') ||
+      result.verified !== (result.recommendation === 'accept')
+    ) {
+      throw new ProviderApiError('ninja', 502, 'Ninja returned an invalid NIN verification result.', 'MALFORMED_RESPONSE');
+    }
+    return result;
   }
 
   public async createVerificationLink(input: {
@@ -64,7 +126,7 @@ export class NinjaKycProvider {
     firstName: string;
     lastName: string;
   }): Promise<{ id: string; url: string; expiresAt: string }> {
-    if (!this.isConfigured()) {
+    if (!this.hasHostedFlow()) {
       throw new ProviderCredentialsMissingError('Ninja', ['NINJA_API_KEY', 'NINJA_FLOW_ID']);
     }
     if (!input.customerRef.trim() || !input.firstName.trim() || !input.lastName.trim()) {
@@ -110,7 +172,7 @@ export class NinjaKycProvider {
   }
 
   public async getVerification(id: string): Promise<NinjaVerification> {
-    if (!this.isConfigured()) {
+    if (!this.hasHostedFlow()) {
       throw new ProviderCredentialsMissingError('Ninja', ['NINJA_API_KEY', 'NINJA_FLOW_ID']);
     }
     if (!VERIFICATION_ID_PATTERN.test(id)) {

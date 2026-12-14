@@ -1422,7 +1422,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     }
   });
 
-  // KYC (Ninja-hosted Nigerian NIN flow + International KYC)
+  // KYC (direct Nigerian NIN verification + International KYC)
   app.get('/api/v1/kyc/status', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const uid = req.authUser!.id;
@@ -1469,6 +1469,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
   const kycNgSchema = z.object({
     kycRegion: z.literal('NG').optional().default('NG'),
     ngIdType: z.literal('nin').optional(),
+    nin: z.string().regex(/^\d{11}$/, 'NIN must contain exactly 11 digits'),
   }).strict();
 
   const kycIntlSchema = z.object({
@@ -1492,6 +1493,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         [uid],
       );
       const user = userRes.rows[0];
+      if (!user) {
+        return res.status(404).json({ error: 'User profile not found.' });
+      }
 
       if (requestedRegion === 'INTL') {
         const parsedIntl = kycIntlSchema.safeParse(req.body);
@@ -1590,63 +1594,80 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         region: 'NG',
         customerRef: uid,
         ngIdType: 'nin',
+        nin: parsed.data.nin,
         firstName: user.first_name,
         lastName: user.last_name,
       });
-      if (!result.verificationUrl) {
-        throw new ProviderApiError('ninja', 502, 'Ninja did not return a hosted verification link.', 'MALFORMED_RESPONSE');
-      }
+      const ninMasked = maskIdentityNumber(parsed.data.nin);
+      const ninHash = hashKycValue(parsed.data.nin);
 
       await db.query(
         `INSERT INTO kyc_records (
            user_id, status, kyc_region, ng_id_type, nin_masked, nin_encrypted, nin_hash,
-           bvn_masked, bvn_encrypted, bvn_hash, dob, liveness_status, provider,
-           provider_reference, provider_code, rejection_reason
+           bvn_masked, bvn_encrypted, bvn_hash, document_type, document_masked, document_encrypted,
+           dob, liveness_status, liveness_confidence, provider, provider_reference, provider_code,
+           rejection_reason, verified_at
          )
-         VALUES ($1, 'in_progress', 'NG', 'nin', '', '', '', '', '', '', '', 'submitted', 'ninja', $2, 'PENDING', '')
+         VALUES ($1, $2, 'NG', 'nin', $3, '', $4, '', '', '', '', '', '', '', $5, NULL, $6, $7, $8, $9,
+                 CASE WHEN $2 = 'verified' THEN NOW() ELSE NULL END)
          ON CONFLICT (user_id) DO UPDATE SET
-           status = 'in_progress',
+           status = EXCLUDED.status,
            kyc_region = 'NG',
            ng_id_type = 'nin',
-           nin_masked = '',
+           nin_masked = EXCLUDED.nin_masked,
            nin_encrypted = '',
-           nin_hash = '',
+           nin_hash = EXCLUDED.nin_hash,
            bvn_masked = '',
            bvn_encrypted = '',
            bvn_hash = '',
+           document_type = '',
+           document_masked = '',
+           document_encrypted = '',
            dob = '',
-           liveness_status = 'submitted',
+           liveness_status = EXCLUDED.liveness_status,
            liveness_confidence = NULL,
-           provider = 'ninja',
+           provider = EXCLUDED.provider,
            provider_reference = EXCLUDED.provider_reference,
-           provider_code = 'PENDING',
-           rejection_reason = '',
-           verified_at = NULL,
+           provider_code = EXCLUDED.provider_code,
+           rejection_reason = EXCLUDED.rejection_reason,
+           verified_at = EXCLUDED.verified_at,
            updated_at = NOW()`,
-        [uid, result.providerReference],
+        [
+          uid,
+          result.status,
+          ninMasked,
+          ninHash,
+          result.livenessStatus,
+          result.provider,
+          result.providerReference,
+          result.providerCode,
+          result.rejectionReason,
+        ],
       );
       await db.query(
         `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id, metadata)
          VALUES ($1, 'user', $2, $3, 'kyc_submitted_ninja', 'kyc_record', $4, $5::jsonb)`,
-        [uid, user.email, ip, uid, JSON.stringify({ kycRegion: 'NG', ngIdType: inferredType })],
+        [uid, user.email, ip, uid, JSON.stringify({ kycRegion: 'NG', ngIdType: inferredType, providerCode: result.providerCode })],
       );
-      await notifications.notifyUser({
-        userId: uid,
-        email: user.email,
-        category: 'kyc_submitted',
-        title: 'Ninja Verification Started',
-        message: 'Continue to Ninja to securely submit your NIN and complete identity and liveness verification.',
-      });
-      return res.status(202).json({
-        status: 'in_progress',
+      if (result.status === 'verified') {
+        await enqueueHeldSalaryCycles(uid);
+      }
+      const message =
+        result.status === 'verified'
+          ? 'Your NIN and profile-name match were verified. Liveness is not collected for this check.'
+          : result.status === 'requires_review'
+            ? 'Your NIN needs additional review before financial actions can be enabled.'
+            : 'Your NIN could not be verified. Check it and your profile name, then try again.';
+      return res.status(200).json({
+        status: result.status,
         kycRegion: 'NG',
         ngIdType: inferredType,
         provider: 'ninja',
-        providerReference: result.providerReference,
-        verificationUrl: result.verificationUrl,
-        livenessStatus: 'submitted',
-        providerCode: 'PENDING',
-        message: 'Continue verification securely on Ninja, then return here to refresh your status.',
+        ninMasked,
+        livenessStatus: result.livenessStatus,
+        providerCode: result.providerCode,
+        rejectionReason: result.rejectionReason,
+        message,
       });
     } catch (err) {
       next(err);

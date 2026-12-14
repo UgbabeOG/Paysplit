@@ -7,27 +7,16 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/config"
 )
 
-func TestNewNinjaClientRequiresBothCredentialsWithoutFailingStartup(t *testing.T) {
+func TestNewNinjaClientRequiresOnlyAPIKey(t *testing.T) {
 	tests := []struct {
-		name        string
-		apiKey      string
-		flowID      string
-		wantMissing []string
+		name       string
+		apiKey     string
+		flowID     string
+		configured bool
 	}{
-		{
-			name:        "missing both",
-			wantMissing: []string{"NINJA_API_KEY", "NINJA_FLOW_ID"},
-		},
-		{
-			name:        "missing flow ID",
-			apiKey:      "sandbox-secret",
-			wantMissing: []string{"NINJA_FLOW_ID"},
-		},
-		{
-			name:        "missing API key",
-			flowID:      "vf_test1",
-			wantMissing: []string{"NINJA_API_KEY"},
-		},
+		{name: "missing API key"},
+		{name: "identity only", apiKey: "sandbox-secret", configured: true},
+		{name: "optional hosted flow", apiKey: "sandbox-secret", flowID: "vf_test1", configured: true},
 	}
 
 	for _, tt := range tests {
@@ -40,29 +29,16 @@ func TestNewNinjaClientRequiresBothCredentialsWithoutFailingStartup(t *testing.T
 			if err != nil {
 				t.Fatalf("newNinjaClient() error = %v", err)
 			}
-			if client != nil {
-				t.Fatal("newNinjaClient() returned a client without both credentials")
+			if (client != nil) != tt.configured {
+				t.Fatalf("newNinjaClient() configured = %t, want %t", client != nil, tt.configured)
 			}
-			if !reflect.DeepEqual(missing, tt.wantMissing) {
-				t.Fatalf("missing config = %v, want %v", missing, tt.wantMissing)
+			wantMissing := []string(nil)
+			if !tt.configured {
+				wantMissing = []string{"NINJA_API_KEY"}
+			}
+			if !reflect.DeepEqual(missing, wantMissing) {
+				t.Fatalf("missing config = %v, want %v", missing, wantMissing)
 			}
 		})
-	}
-}
-
-func TestNewNinjaClientEnablesConfiguredFlow(t *testing.T) {
-	client, missing, err := newNinjaClient(config.Config{
-		NinjaAPIKey:  "sandbox-secret",
-		NinjaFlowID:  "vf_test1",
-		NinjaBaseURL: "https://api.sandbox.ninja.boucloud.io",
-	})
-	if err != nil {
-		t.Fatalf("newNinjaClient() error = %v", err)
-	}
-	if !client.IsConfigured() {
-		t.Fatal("configured Ninja client reports unconfigured")
-	}
-	if len(missing) != 0 {
-		t.Fatalf("missing config = %v, want none", missing)
 	}
 }

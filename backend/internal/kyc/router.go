@@ -5,11 +5,13 @@ import "strings"
 func ExplainProviderCode(code string) string {
 	switch strings.ToUpper(strings.TrimSpace(code)) {
 	case "VERIFIED":
-		return "Identity records and liveness check passed verification."
-	case "INVALID_ID":
-		return "Submitted ID number could not be found in registry."
+		return "NIN and profile-name match passed verification."
+	case "INVALID_ID", "NIN_NOT_FOUND":
+		return "Submitted NIN could not be found in the registry."
+	case "NIN_SUSPENDED":
+		return "The registry reports this NIN as suspended."
 	case "BVN_MISMATCH", "NIN_MISMATCH":
-		return "Submitted identity details did not match registry records."
+		return "The NIN did not match the name on the account profile."
 	case "LIVENESS_FAILED":
 		return "Selfie liveness match did not meet confidence threshold."
 	case "FACE_MISMATCH":

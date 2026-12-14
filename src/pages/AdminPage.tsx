@@ -1197,7 +1197,12 @@ export function AdminPage() {
                           <div>BVN: {detail.kyc?.bvnMasked || '—'}</div>
                           <div>NIN: {detail.kyc?.ninMasked || '—'}</div>
                           <div>Intl Document: {detail.kyc?.documentMasked || '—'}</div>
-                          <div>Liveness: {detail.kyc?.livenessStatus || 'not_started'}</div>
+                          <div>
+                            Liveness:{' '}
+                            {detail.kyc?.kycRegion === 'NG'
+                              ? 'Not required'
+                              : detail.kyc?.livenessStatus || 'not_started'}
+                          </div>
                           {detail.kyc?.rejectionReason && (
                             <div className="text-danger-text">Note: {detail.kyc.rejectionReason}</div>
                           )}

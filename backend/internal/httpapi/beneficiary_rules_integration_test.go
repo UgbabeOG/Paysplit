@@ -193,7 +193,7 @@ func (testBankProvider) VerifyIncomingPayment(context.Context, string) (paystack
 	return paystack.VerifiedIncomingPayment{}, nil
 }
 
-func TestKYCStoresEncryptedMaskedPIIAndBlocksWithoutVerifiedProvider(t *testing.T) {
+func TestNINVerificationStoresOnlyMaskedAndHashedValue(t *testing.T) {
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("set TEST_DATABASE_URL to run PostgreSQL KYC integration test")
@@ -240,6 +240,9 @@ func TestKYCStoresEncryptedMaskedPIIAndBlocksWithoutVerifiedProvider(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET first_name = 'Ada', last_name = 'Okafor' WHERE id = $1`, userID); err != nil {
+		t.Fatal(err)
+	}
 
 	secrets, err := kystore.NewSecrets(strings.Repeat("ab", 32), strings.Repeat("cd", 32))
 	if err != nil {
@@ -247,7 +250,8 @@ func TestKYCStoresEncryptedMaskedPIIAndBlocksWithoutVerifiedProvider(t *testing.
 	}
 	server := New(pool, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server.ConfigureKYC(nil, secrets)
-	payload := `{"kycRegion":"NG","ngIdType":"nin"}`
+	nin := "12345678901"
+	payload := `{"kycRegion":"NG","ngIdType":"nin","nin":"` + nin + `"}`
 	response := invokeUserHandler(t, userID, http.MethodPost, "/api/v1/kyc/initiate", payload, server.initiateKYC)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("initiate KYC without provider = %d %s, want provider unavailable", response.Code, response.Body.String())
@@ -265,22 +269,30 @@ func TestKYCStoresEncryptedMaskedPIIAndBlocksWithoutVerifiedProvider(t *testing.
 			ninMasked, ninEncrypted, ninHash, status)
 	}
 
-	server.ConfigureKYC(testVerifiedKYCProvider{customerRef: userID}, secrets)
+	provider := &testVerifiedKYCProvider{}
+	server.ConfigureKYC(provider, secrets)
 	providerResponse := invokeUserHandler(t, userID, http.MethodPost, "/api/v1/kyc/initiate", payload, server.initiateKYC)
-	if providerResponse.Code != http.StatusAccepted ||
-		!strings.Contains(providerResponse.Body.String(), `"verificationUrl":"https://www.ninja.ng/kyc/?t=test"`) {
+	if providerResponse.Code != http.StatusOK ||
+		!strings.Contains(providerResponse.Body.String(), `"status":"verified"`) ||
+		!strings.Contains(providerResponse.Body.String(), `"ninMasked":"*******8901"`) ||
+		strings.Contains(providerResponse.Body.String(), nin) {
 		t.Fatalf("initiate provider-backed KYC = %d %s", providerResponse.Code, providerResponse.Body.String())
 	}
-	refreshResponse := invokeUserHandler(t, userID, http.MethodPost, "/api/v1/kyc/callback", "", server.callbackKYC)
-	if refreshResponse.Code != http.StatusOK {
-		t.Fatalf("refresh provider-backed KYC = %d %s", refreshResponse.Code, refreshResponse.Body.String())
+	if provider.nin != nin || provider.firstName != "Ada" || provider.lastName != "Okafor" {
+		t.Fatalf("provider input = NIN set:%t, first=%q, last=%q",
+			provider.nin != "", provider.firstName, provider.lastName)
 	}
-	if err := pool.QueryRow(ctx, `SELECT status, provider_code FROM kyc_records WHERE user_id = $1`, userID).
-		Scan(&status, &providerCodeForTest); err != nil {
+	var providerCode, livenessStatus, providerReference string
+	if err := pool.QueryRow(ctx, `
+		SELECT status, provider_code, nin_masked, nin_encrypted, nin_hash, liveness_status, provider_reference
+		FROM kyc_records WHERE user_id = $1`, userID,
+	).Scan(&status, &providerCode, &ninMasked, &ninEncrypted, &ninHash, &livenessStatus, &providerReference); err != nil {
 		t.Fatal(err)
 	}
-	if status != "verified" || providerCodeForTest != "VERIFIED" {
-		t.Fatalf("provider-backed KYC result = status %q code %q", status, providerCodeForTest)
+	if status != "verified" || providerCode != "VERIFIED" || ninMasked != "*******8901" ||
+		ninEncrypted != "" || ninHash == "" || livenessStatus != "not_started" || providerReference != "" {
+		t.Fatalf("stored NIN result = status %q code %q masked %q encrypted set %t hash set %t liveness %q ref set %t",
+			status, providerCode, ninMasked, ninEncrypted != "", ninHash != "", livenessStatus, providerReference != "")
 	}
 
 	statusResponse := invokeUserHandler(t, userID, http.MethodGet, "/api/v1/kyc/status", "", server.getKYCStatus)
@@ -289,26 +301,26 @@ func TestKYCStoresEncryptedMaskedPIIAndBlocksWithoutVerifiedProvider(t *testing.
 	}
 }
 
-var providerCodeForTest string
-
 type testVerifiedKYCProvider struct {
-	customerRef string
+	nin       string
+	firstName string
+	lastName  string
 }
 
 func (testVerifiedKYCProvider) IsConfigured() bool { return true }
 
-func (testVerifiedKYCProvider) FlowID() string { return "vf_test1" }
+func (testVerifiedKYCProvider) HasHostedFlow() bool { return false }
 
-func (provider testVerifiedKYCProvider) CreateVerificationLink(_ context.Context, customerRef, _, _ string) (ninja.HostedLink, error) {
-	provider.customerRef = customerRef
-	return ninja.HostedLink{ID: "vs_test1", URL: "https://www.ninja.ng/kyc/?t=test", ExpiresAt: time.Now().Add(time.Hour)}, nil
+func (provider *testVerifiedKYCProvider) VerifyNIN(_ context.Context, nin, firstName, lastName string) (ninja.NINVerification, error) {
+	provider.nin = nin
+	provider.firstName = firstName
+	provider.lastName = lastName
+	score := 1.0
+	return ninja.NINVerification{Found: true, Verified: true, Recommendation: "accept", Score: &score}, nil
 }
 
-func (provider testVerifiedKYCProvider) GetVerification(_ context.Context, reference string) (ninja.Verification, error) {
-	return ninja.Verification{
-		ID: reference, FlowID: "vf_test1", CustomerRef: provider.customerRef,
-		Status: "completed", Outcome: "verified",
-	}, nil
+func (testVerifiedKYCProvider) GetVerification(context.Context, string) (ninja.Verification, error) {
+	return ninja.Verification{}, nil
 }
 
 func invokeUserHandler(t *testing.T, userID, method, path, body string, handler http.HandlerFunc) *httptest.ResponseRecorder {

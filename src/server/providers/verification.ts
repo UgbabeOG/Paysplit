@@ -16,6 +16,7 @@ export interface StartKycInput {
   region: KycRegion;
   firstName: string;
   lastName: string;
+  nin?: string;
   customerRef?: string;
   dob?: string;
   selfieBase64?: string;
@@ -29,7 +30,7 @@ export interface VerificationStartResult {
   provider: string;
   region: KycRegion;
   status: CanonicalKycStatus;
-  livenessStatus: 'submitted' | 'passed' | 'failed';
+  livenessStatus: 'not_started' | 'submitted' | 'passed' | 'failed';
   livenessConfidence: number | null;
   providerReference: string;
   providerCode: string;
@@ -43,7 +44,7 @@ export interface VerificationStatusResult {
   providerStatus: string;
   providerCode?: string;
   rejectionReason?: string;
-  livenessStatus?: 'submitted' | 'passed' | 'failed';
+  livenessStatus?: 'not_started' | 'submitted' | 'passed' | 'failed';
   livenessConfidence?: number | null;
 }
 
@@ -80,22 +81,41 @@ export class NinjaVerificationAdapter implements VerificationProvider {
   }
 
   public async startKyc(input: StartKycInput): Promise<VerificationStartResult> {
-    const link = await this.ninja.createVerificationLink({
-      customerRef: input.customerRef || '',
+    const result = await this.ninja.verifyNIN({
+      nin: input.nin || '',
       firstName: input.firstName,
       lastName: input.lastName,
     });
+    let status: CanonicalKycStatus = 'rejected';
+    let providerCode = 'NIN_NOT_FOUND';
+    let rejectionReason = 'Ninja could not find this NIN.';
+    if (result.found) {
+      if (result.verified) {
+        status = 'verified';
+        providerCode = 'VERIFIED';
+        rejectionReason = '';
+      } else if (result.recommendation === 'review') {
+        status = 'requires_review';
+        providerCode = 'REVIEW';
+        rejectionReason = 'Ninja requires additional identity review.';
+      } else {
+        providerCode = 'NIN_MISMATCH';
+        rejectionReason = 'The NIN did not match the name on the PaySplit profile.';
+      }
+    } else if (result.status === 'suspended') {
+      providerCode = 'NIN_SUSPENDED';
+      rejectionReason = 'Ninja reported this NIN as suspended.';
+    }
     return {
       provider: 'ninja',
       region: 'NG',
-      status: 'in_progress',
-      livenessStatus: 'submitted',
+      status,
+      livenessStatus: 'not_started',
       livenessConfidence: null,
-      providerReference: link.id,
-      providerCode: 'PENDING',
-      rejectionReason: '',
-      deferredToReview: false,
-      verificationUrl: link.url,
+      providerReference: '',
+      providerCode,
+      rejectionReason,
+      deferredToReview: status === 'requires_review',
     };
   }
 

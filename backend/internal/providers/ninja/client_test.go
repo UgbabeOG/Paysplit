@@ -139,143 +139,116 @@ func TestNewClientRequiresCredentialsAndHTTPS(t *testing.T) {
 		!strings.Contains(err.Error(), "HTTPS") {
 		t.Fatalf("NewClient() error = %v, want HTTPS requirement", err)
 	}
+	client, err := NewClient("sk_test", "", "https://api.sandbox.ninja.boucloud.io")
+	if err != nil || !client.IsConfigured() || client.HasHostedFlow() {
+		t.Fatalf("identity-only client = (%v, %v), want configured without Hosted KYC flow", client, err)
+	}
 }
 
-func TestEnsurePaySplitFlowCreatesThenReusesValidatedFlow(t *testing.T) {
-	created := false
-	createCalls := 0
+func TestVerifyNINUsesServerSideVerifyModeAndValidatesResponse(t *testing.T) {
+	var calls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sk_test" {
-			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		calls++
+		if r.Method != http.MethodPost || r.URL.Path != "/api/identity/identify" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
 		}
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/flows":
-			if created {
-				_, _ = w.Write([]byte(`[{
-					"name":"PaySplit NIN Verification","id":"vf_paysplit1","status":"active","sandbox":false,
-					"id_types":["nin"],"rules":{"allow_transposed_names":true,"accept_score":0.9,"review_score":0.6,"fields":[
-						{"field":"first_name","match":"exact_ci","source":"business","required":true},
-						{"field":"last_name","match":"exact_ci","source":"business","required":true}
-					]},"selfie_required":true,"liveness_required":true,"selfie_threshold":85,"liveness_threshold":90
-				}]`))
-				return
-			}
-			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/flows":
-			createCalls++
-			var payload hostedFlowRequest
-			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-				t.Fatal(err)
-			}
-			if payload.Name != paySplitFlowName || len(payload.IDTypes) != 1 || payload.IDTypes[0] != "nin" ||
-				!payload.Rules.AllowTransposedNames || payload.Rules.AcceptScore != 0.9 ||
-				payload.Rules.ReviewScore != 0.6 || !payload.SelfieRequired || !payload.LivenessRequired ||
-				payload.SelfieThreshold != 85 || payload.LivenessThreshold != 90 ||
-				payload.RedirectURL != "https://paysplit.example/kyc" {
-				t.Errorf("unexpected flow request payload: %+v", payload)
-			}
-			created = true
-			_, _ = w.Write([]byte(`{"id":"vf_paysplit1"}`))
-		default:
-			http.NotFound(w, r)
+		if r.Header.Get("Authorization") != "Bearer sk_test" || r.Header.Get("Origin") != "" {
+			t.Errorf("unexpected auth or origin headers")
 		}
-	}))
-	defer server.Close()
-
-	provisioner, err := NewFlowProvisioner("sk_test", server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 2; i++ {
-		flowID, err := provisioner.EnsurePaySplitFlow(context.Background(), "https://paysplit.example/kyc")
-		if err != nil {
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		if flowID != "vf_paysplit1" {
-			t.Fatalf("flow ID = %q, want vf_paysplit1", flowID)
+		if payload["idType"] != "nin" || payload["mode"] != "verify" ||
+			payload["idNumber"] != "12345678901" || payload["firstName"] != "Ada" ||
+			payload["lastName"] != "Okafor" || len(payload) != 5 {
+			t.Errorf("unexpected identity verification payload: %#v", payload)
 		}
-	}
-	if createCalls != 1 {
-		t.Fatalf("flow creation calls = %d, want 1", createCalls)
-	}
-}
-
-func TestEnsurePaySplitFlowRejectsInvalidExistingFlowWithoutCreatingDuplicate(t *testing.T) {
-	createCalls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			createCalls++
-			t.Error("attempted to create a duplicate PaySplit flow")
-			return
-		}
-		_, _ = w.Write([]byte(`[{
-			"name":"PaySplit NIN Verification","id":"vf_paysplit1","status":"inactive","sandbox":false,
-			"id_types":["nin"],"rules":{"fields":[]},"selfie_required":false,"liveness_required":false
-		}]`))
+		_, _ = w.Write([]byte(`{"found":true,"verified":true,"score":1,"recommendation":"accept"}`))
 	}))
 	defer server.Close()
 
-	provisioner, err := NewFlowProvisioner("sk_test", server.URL)
+	client, err := NewClient("sk_test", "", server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provisioner.EnsurePaySplitFlow(context.Background(), ""); err == nil {
-		t.Fatal("inactive existing flow was accepted")
-	}
-	if createCalls != 0 {
-		t.Fatalf("flow creation calls = %d, want 0", createCalls)
-	}
-}
-
-func TestEnsurePaySplitFlowRejectsUnsafeRedirect(t *testing.T) {
-	provisioner, err := NewFlowProvisioner("sk_test", "https://api.sandbox.ninja.boucloud.io")
+	result, err := client.VerifyNIN(context.Background(), "12345678901", " Ada ", "Okafor")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provisioner.EnsurePaySplitFlow(context.Background(), "http://evil.example/"); err == nil {
-		t.Fatal("unsafe redirect URL was accepted")
+	if !result.Found || !result.Verified || result.Recommendation != "accept" ||
+		result.Score == nil || *result.Score != 1 || calls != 1 {
+		t.Fatalf("VerifyNIN() = %+v, calls=%d", result, calls)
 	}
 }
 
-func TestEnsurePaySplitFlowRejectsMalformedCreatedFlowID(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`[]`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"id":"not-a-flow-id"}`))
+func TestVerifyNINMapsNotFoundAndReviewResults(t *testing.T) {
+	tests := []struct {
+		name               string
+		body               string
+		wantFound          bool
+		wantVerified       bool
+		wantRecommendation string
+		wantStatus         string
+	}{
+		{
+			name:       "not found",
+			body:       `{"found":false,"verified":false,"status":"not_found"}`,
+			wantStatus: "not_found",
+		},
+		{
+			name:               "review",
+			body:               `{"found":true,"verified":false,"score":0.75,"recommendation":"review"}`,
+			wantFound:          true,
+			wantRecommendation: "review",
+		},
+		{
+			name:               "reject",
+			body:               `{"found":true,"verified":false,"score":0.2,"recommendation":"reject"}`,
+			wantFound:          true,
+			wantRecommendation: "reject",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			client, err := NewClient("sk_test", "", server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := client.VerifyNIN(context.Background(), "12345678901", "Ada", "Okafor")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Found != tt.wantFound || result.Verified != tt.wantVerified ||
+				result.Recommendation != tt.wantRecommendation || result.Status != tt.wantStatus {
+				t.Fatalf("VerifyNIN() = %+v", result)
+			}
+		})
+	}
+}
+
+func TestVerifyNINRejectsInvalidInputAndMalformedResponses(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"found":true,"verified":true,"score":0.2,"recommendation":"reject"}`))
 	}))
 	defer server.Close()
-
-	provisioner, err := NewFlowProvisioner("sk_test", server.URL)
+	client, err := NewClient("sk_test", "", server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provisioner.EnsurePaySplitFlow(context.Background(), ""); err == nil ||
-		strings.Contains(err.Error(), "sk_test") {
-		t.Fatalf("malformed flow response error = %v", err)
+	if _, err := client.VerifyNIN(context.Background(), "123", "Ada", "Okafor"); err == nil {
+		t.Fatal("invalid NIN was accepted")
 	}
-}
-
-func TestEnsurePaySplitFlowIdentifiesForbiddenRequest(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`[]`))
-			return
-		}
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"type":"flow_creation_forbidden","code":"403","message":"do not include this response text"}`))
-	}))
-	defer server.Close()
-
-	provisioner, err := NewFlowProvisioner("sk_test", server.URL)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := client.VerifyNIN(context.Background(), "12345678901", "Ada", "Okafor"); err == nil {
+		t.Fatal("inconsistent provider result was accepted")
 	}
-	_, err = provisioner.EnsurePaySplitFlow(context.Background(), "")
-	if err == nil || !strings.Contains(err.Error(), "POST /api/flows failed with status 403") ||
-		!strings.Contains(err.Error(), "type=flow_creation_forbidden") ||
-		strings.Contains(err.Error(), "do not include this response text") {
-		t.Fatalf("provisioning error = %v, want the forbidden create-flow endpoint", err)
+	if calls != 1 {
+		t.Fatalf("provider calls = %d, want only the valid-input request", calls)
 	}
 }

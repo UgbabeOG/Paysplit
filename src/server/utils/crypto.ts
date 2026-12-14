@@ -12,13 +12,14 @@ export function assertProductionSecrets(): void {
   const required = [
     'DATABASE_URL',
     'CLERK_SECRET_KEY',
-    'NINJA_API_KEY',
-    'NINJA_FLOW_ID',
     'PAYSTACK_SECRET_KEY',
     'RESEND_API_KEY',
     'ADMIN_PASSCODE',
   ];
   const missing = required.filter((name) => !process.env[name]?.trim());
+  if (!process.env.NINJA_API_KEY?.trim() && !process.env.NINJA_API_SECRET_KEY?.trim()) {
+    missing.push('NINJA_API_KEY or NINJA_API_SECRET_KEY');
+  }
   if (missing.length > 0) {
     throw new Error(`FATAL: Missing production configuration: ${missing.join(', ')}.`);
   }

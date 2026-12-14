@@ -49,7 +49,7 @@ const QUICK_ROUTES = [
   { label: 'Salary Cycles', to: '/cycles', category: 'Payroll' },
   { label: 'Statements & Exports (CSV/PDF)', to: '/statements', category: 'Ledger' },
   { label: 'Salary Collection Account', to: '/settings/salary', category: 'Settings' },
-  { label: 'KYC Identity & Liveness', to: '/kyc', category: 'Compliance' },
+  { label: 'KYC Identity Verification', to: '/kyc', category: 'Compliance' },
   { label: 'Profile, Notifications & Security', to: '/settings/profile', category: 'Settings' },
 ];
 

@@ -283,29 +283,34 @@ paths:
     post:
       tags: [KYC]
       security: [{ bearerAuth: [] }]
-      summary: Submit Nigeria (BVN or NIN) or International verification & liveness evidence
+      summary: Verify Nigerian NIN directly or submit International identity and liveness evidence
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [selfieBase64]
-              properties:
-                kycRegion: { type: string, enum: [NG, INTL] }
-                country: { type: string }
-                ngIdType: { type: string, enum: [bvn, nin] }
-                bvn: { type: string }
-                nin: { type: string }
-                documentType: { type: string }
-                documentNumber: { type: string }
-                dob: { type: string, format: date }
-                selfieBase64: { type: string }
+              oneOf:
+                - type: object
+                  required: [kycRegion, nin]
+                  properties:
+                    kycRegion: { type: string, enum: [NG] }
+                    ngIdType: { type: string, enum: [nin] }
+                    nin: { type: string, pattern: '^\d{11}$' }
+                - type: object
+                  required: [kycRegion, documentType, documentNumber, dob, selfieBase64]
+                  properties:
+                    kycRegion: { type: string, enum: [INTL] }
+                    country: { type: string, minLength: 2, maxLength: 2 }
+                    documentType: { type: string, enum: [passport, national_id, drivers_license] }
+                    documentNumber: { type: string, minLength: 4, maxLength: 40 }
+                    dob: { type: string, format: date }
+                    selfieBase64: { type: string }
       responses:
         '200':
           description: KYC verified immediately
         '202':
-          description: Submitted for review (`pending` or `requires_review`)
+          description: Submitted for International compliance review (`pending`)
         '400':
           description: Invalid verification fields or unsupported code
 

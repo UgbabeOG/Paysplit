@@ -15,6 +15,7 @@ import (
 
 var (
 	ErrNotConfigured = errors.New("Ninja KYC credentials are not configured")
+	ninPattern       = regexp.MustCompile(`^\d{11}$`)
 	verificationID   = regexp.MustCompile(`^vs_[A-Za-z0-9]+$`)
 	flowIDPattern    = regexp.MustCompile(`^vf_[A-Za-z0-9]+$`)
 	errorToken       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -41,6 +42,14 @@ type Verification struct {
 	Outcome       string
 	FaceScore     *float64
 	LivenessScore *float64
+}
+
+type NINVerification struct {
+	Found          bool
+	Verified       bool
+	Status         string
+	Recommendation string
+	Score          *float64
 }
 
 type flow struct {
@@ -83,21 +92,13 @@ type verificationResponse struct {
 func NewClient(apiKey, flowID, baseURL string) (*Client, error) {
 	apiKey = strings.TrimSpace(apiKey)
 	flowID = strings.TrimSpace(flowID)
-	if apiKey == "" || flowID == "" {
-		return nil, ErrNotConfigured
-	}
-	if !flowIDPattern.MatchString(flowID) {
-		return nil, errors.New("NINJA_FLOW_ID is invalid")
-	}
-	return newAPIClient(apiKey, flowID, baseURL)
-}
-
-func NewFlowProvisioner(apiKey, baseURL string) (*Client, error) {
-	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
 		return nil, ErrNotConfigured
 	}
-	return newAPIClient(apiKey, "", baseURL)
+	if flowID != "" && !flowIDPattern.MatchString(flowID) {
+		return nil, errors.New("NINJA_FLOW_ID is invalid")
+	}
+	return newAPIClient(apiKey, flowID, baseURL)
 }
 
 func newAPIClient(apiKey, flowID, baseURL string) (*Client, error) {
@@ -121,88 +122,11 @@ func newAPIClient(apiKey, flowID, baseURL string) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) EnsurePaySplitFlow(ctx context.Context, redirectURL string) (string, error) {
-	if c == nil || c.apiKey == "" {
-		return "", ErrNotConfigured
-	}
-	if redirectURL != "" {
-		parsed, err := url.ParseRequestURI(redirectURL)
-		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" ||
-			parsed.Fragment != "" ||
-			(parsed.Scheme != "https" && !(parsed.Scheme == "http" &&
-				(parsed.Hostname() == "127.0.0.1" || parsed.Hostname() == "localhost"))) {
-			return "", errors.New("Ninja flow redirect URL must be HTTPS, or localhost for development")
-		}
-	}
-
-	var flows []flow
-	if err := c.request(ctx, http.MethodGet, "/api/flows?limit=100", nil, &flows); err != nil {
-		return "", fmt.Errorf("list Ninja Hosted KYC flows: %w", err)
-	}
-	var selected *flow
-	for i := range flows {
-		if flows[i].Name != paySplitFlowName {
-			continue
-		}
-		if selected != nil {
-			return "", errors.New("multiple Ninja flows use the PaySplit flow name; resolve duplicates before retrying")
-		}
-		selected = &flows[i]
-	}
-	if selected != nil {
-		if err := c.validateFlowID(ctx, selected.ID); err != nil {
-			return "", fmt.Errorf("existing PaySplit Ninja flow %s is not ready: %w", selected.ID, err)
-		}
-		return selected.ID, nil
-	}
-
-	payload := hostedFlowRequest{
-		Name:    paySplitFlowName,
-		IDTypes: []string{"nin"},
-		Rules: flowRules{
-			AllowTransposedNames: true,
-			AcceptScore:          0.90,
-			ReviewScore:          0.60,
-			Fields: []flowRule{
-				{Field: "first_name", Match: "exact_ci", Source: "business", Required: true},
-				{Field: "last_name", Match: "exact_ci", Source: "business", Required: true},
-			},
-		},
-		SelfieRequired:    true,
-		LivenessRequired:  true,
-		SelfieThreshold:   85,
-		LivenessThreshold: 90,
-		RedirectURL:       redirectURL,
-	}
-	var response struct {
-		ID string `json:"id"`
-	}
-	if err := c.request(ctx, http.MethodPost, "/api/flows", payload, &response); err != nil {
-		return "", fmt.Errorf("create Ninja Hosted KYC flow: %w", err)
-	}
-	if !flowIDPattern.MatchString(response.ID) {
-		return "", errors.New("Ninja created a flow but returned an invalid flow ID")
-	}
-	if err := c.validateFlowID(ctx, response.ID); err != nil {
-		return "", fmt.Errorf("Ninja created flow %s but it is not ready: %w", response.ID, err)
-	}
-	return response.ID, nil
-}
-
-const paySplitFlowName = "PaySplit NIN Verification"
-
-type hostedFlowRequest struct {
-	Name              string    `json:"name"`
-	IDTypes           []string  `json:"id_types"`
-	Rules             flowRules `json:"rules"`
-	SelfieRequired    bool      `json:"selfie_required"`
-	LivenessRequired  bool      `json:"liveness_required"`
-	SelfieThreshold   float64   `json:"selfie_threshold"`
-	LivenessThreshold float64   `json:"liveness_threshold"`
-	RedirectURL       string    `json:"redirect_url,omitempty"`
-}
-
 func (c *Client) IsConfigured() bool {
+	return c != nil && c.apiKey != ""
+}
+
+func (c *Client) HasHostedFlow() bool {
 	return c != nil && c.apiKey != "" && c.flowID != ""
 }
 
@@ -213,7 +137,61 @@ func (c *Client) FlowID() string {
 	return c.flowID
 }
 
+func (c *Client) VerifyNIN(ctx context.Context, nin, firstName, lastName string) (NINVerification, error) {
+	if !c.IsConfigured() {
+		return NINVerification{}, ErrNotConfigured
+	}
+	nin = strings.TrimSpace(nin)
+	firstName = strings.TrimSpace(firstName)
+	lastName = strings.TrimSpace(lastName)
+	if !ninPattern.MatchString(nin) {
+		return NINVerification{}, errors.New("NIN must contain exactly 11 digits")
+	}
+	if firstName == "" || lastName == "" || len(firstName) > 100 || len(lastName) > 100 {
+		return NINVerification{}, errors.New("NIN verification requires valid account first and last names")
+	}
+	payload := map[string]string{
+		"idType":    "nin",
+		"mode":      "verify",
+		"idNumber":  nin,
+		"firstName": firstName,
+		"lastName":  lastName,
+	}
+	var response struct {
+		Found          *bool    `json:"found"`
+		Verified       *bool    `json:"verified"`
+		Status         string   `json:"status"`
+		Recommendation string   `json:"recommendation"`
+		Score          *float64 `json:"score"`
+	}
+	if err := c.request(ctx, http.MethodPost, "/api/identity/identify", payload, &response); err != nil {
+		return NINVerification{}, err
+	}
+	if response.Found == nil || response.Verified == nil {
+		return NINVerification{}, errors.New("Ninja returned an invalid NIN verification result")
+	}
+	if !*response.Found {
+		if *response.Verified || (response.Status != "" && response.Status != "not_found" && response.Status != "suspended") {
+			return NINVerification{}, errors.New("Ninja returned an invalid NIN verification result")
+		}
+		return NINVerification{Status: response.Status}, nil
+	}
+	if response.Score == nil || *response.Score < 0 || *response.Score > 1 ||
+		(response.Status != "" && response.Status != "found") ||
+		(response.Recommendation != "accept" && response.Recommendation != "review" && response.Recommendation != "reject") ||
+		(*response.Verified != (response.Recommendation == "accept")) {
+		return NINVerification{}, errors.New("Ninja returned an invalid NIN verification result")
+	}
+	return NINVerification{
+		Found: true, Verified: *response.Verified, Status: response.Status,
+		Recommendation: response.Recommendation, Score: response.Score,
+	}, nil
+}
+
 func (c *Client) CreateVerificationLink(ctx context.Context, customerRef, firstName, lastName string) (HostedLink, error) {
+	if !c.HasHostedFlow() {
+		return HostedLink{}, errors.New("Ninja Hosted KYC flow is not configured")
+	}
 	if strings.TrimSpace(customerRef) == "" || strings.TrimSpace(firstName) == "" || strings.TrimSpace(lastName) == "" {
 		return HostedLink{}, errors.New("Ninja verification requires a customer reference and full name")
 	}
@@ -249,6 +227,9 @@ func (c *Client) CreateVerificationLink(ctx context.Context, customerRef, firstN
 }
 
 func (c *Client) GetVerification(ctx context.Context, id string) (Verification, error) {
+	if !c.HasHostedFlow() {
+		return Verification{}, errors.New("Ninja Hosted KYC flow is not configured")
+	}
 	if !verificationID.MatchString(id) {
 		return Verification{}, errors.New("invalid Ninja verification reference")
 	}
@@ -276,6 +257,9 @@ func (c *Client) GetVerification(ctx context.Context, id string) (Verification, 
 }
 
 func (c *Client) validateFlow(ctx context.Context) error {
+	if !c.HasHostedFlow() {
+		return errors.New("Ninja Hosted KYC flow is not configured")
+	}
 	var flows []flow
 	if err := c.request(ctx, http.MethodGet, "/api/flows?limit=100", nil, &flows); err != nil {
 		return err
@@ -293,14 +277,6 @@ func (c *Client) validateFlow(ctx context.Context) error {
 		return errors.New("configured Ninja flow must be active and require NIN, name matching, selfie, and liveness")
 	}
 	return validateFlow(selected, c.isSandbox())
-}
-
-func (c *Client) validateFlowID(ctx context.Context, id string) error {
-	client, err := NewClient(c.apiKey, id, c.baseURL)
-	if err != nil {
-		return err
-	}
-	return client.validateFlow(ctx)
 }
 
 func validateFlow(selected *flow, sandbox bool) error {

@@ -95,7 +95,7 @@ async function createHarness() {
   };
 }
 
-test('VerificationRegionRouter dispatches Nigeria and International KYC through decoupled provider adapters', async () => {
+test('VerificationRegionRouter dispatches direct Nigerian and International KYC through decoupled provider adapters', async () => {
   const saved = {
     apiKey: process.env.NINJA_API_KEY,
     flowId: process.env.NINJA_FLOW_ID,
@@ -103,31 +103,16 @@ test('VerificationRegionRouter dispatches Nigeria and International KYC through 
   };
   const originalFetch = globalThis.fetch;
   process.env.NINJA_API_KEY = 'sk_test';
-  process.env.NINJA_FLOW_ID = 'vf_test1';
+  delete process.env.NINJA_FLOW_ID;
   process.env.NINJA_BASE_URL = 'https://api.sandbox.ninja.boucloud.io';
   globalThis.fetch = async (input) => {
-    const url = new URL(String(input));
-    if (url.pathname === '/api/flows') {
-      return new Response(JSON.stringify([{
-        id: 'vf_test1',
-        status: 'active',
-        sandbox: true,
-        id_types: ['nin'],
-        rules: { fields: [
-          { field: 'first_name', match: 'exact_ci', source: 'business', required: true },
-          { field: 'last_name', match: 'exact', source: 'business', required: true },
-        ] },
-        selfie_required: true,
-        liveness_required: true,
-        selfie_threshold: 85,
-        liveness_threshold: 90,
-      }]), { status: 200 });
-    }
+    assert.equal(new URL(String(input)).pathname, '/api/identity/identify');
     return new Response(JSON.stringify({
-      id: 'vs_test1',
-      url: 'https://www.ninja.ng/kyc/?t=opaque',
-      expires_at: '2030-01-02T03:04:05Z',
-      sandbox: true,
+      found: true,
+      verified: true,
+      status: 'found',
+      recommendation: 'accept',
+      score: 1,
     }), { status: 200 });
   };
   try {
@@ -136,12 +121,14 @@ test('VerificationRegionRouter dispatches Nigeria and International KYC through 
       region: 'NG',
       customerRef: 'user-test',
       ngIdType: 'nin',
+      nin: '12345678901',
       firstName: 'Ada',
       lastName: 'Okafor',
     });
     assert.equal(ngRes.provider, 'ninja');
-    assert.equal(ngRes.status, 'in_progress');
-    assert.equal(ngRes.verificationUrl, 'https://www.ninja.ng/kyc/?t=opaque');
+    assert.equal(ngRes.status, 'verified');
+    assert.equal(ngRes.livenessStatus, 'not_started');
+    assert.equal(ngRes.providerReference, '');
 
     const intlRes = await router.resolve('INTL').startKyc({
       region: 'INTL',

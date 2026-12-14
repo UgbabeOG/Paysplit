@@ -63,8 +63,8 @@ type paystackGateway interface {
 
 type kycProvider interface {
 	IsConfigured() bool
-	FlowID() string
-	CreateVerificationLink(context.Context, string, string, string) (ninja.HostedLink, error)
+	HasHostedFlow() bool
+	VerifyNIN(context.Context, string, string, string) (ninja.NINVerification, error)
 	GetVerification(context.Context, string) (ninja.Verification, error)
 }
 
