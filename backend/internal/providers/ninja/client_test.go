@@ -263,7 +263,8 @@ func TestEnsurePaySplitFlowIdentifiesForbiddenRequest(t *testing.T) {
 			_, _ = w.Write([]byte(`[]`))
 			return
 		}
-		http.Error(w, "Forbidden", http.StatusForbidden)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"type":"flow_creation_forbidden","code":"403","message":"do not include this response text"}`))
 	}))
 	defer server.Close()
 
@@ -272,7 +273,9 @@ func TestEnsurePaySplitFlowIdentifiesForbiddenRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = provisioner.EnsurePaySplitFlow(context.Background(), "")
-	if err == nil || !strings.Contains(err.Error(), "POST /api/flows failed with status 403") {
+	if err == nil || !strings.Contains(err.Error(), "POST /api/flows failed with status 403") ||
+		!strings.Contains(err.Error(), "type=flow_creation_forbidden") ||
+		strings.Contains(err.Error(), "do not include this response text") {
 		t.Fatalf("provisioning error = %v, want the forbidden create-flow endpoint", err)
 	}
 }

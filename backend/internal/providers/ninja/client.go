@@ -17,6 +17,7 @@ var (
 	ErrNotConfigured = errors.New("Ninja KYC credentials are not configured")
 	verificationID   = regexp.MustCompile(`^vs_[A-Za-z0-9]+$`)
 	flowIDPattern    = regexp.MustCompile(`^vf_[A-Za-z0-9]+$`)
+	errorToken       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
 type Client struct {
@@ -388,7 +389,19 @@ func (c *Client) request(ctx context.Context, method, path string, payload, dest
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("Ninja %s %s failed with status %d", method, path, response.StatusCode)
+		var providerError struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		}
+		_ = json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&providerError)
+		details := ""
+		if errorToken.MatchString(providerError.Type) {
+			details += " type=" + providerError.Type
+		}
+		if errorToken.MatchString(providerError.Code) {
+			details += " code=" + providerError.Code
+		}
+		return fmt.Errorf("Ninja %s %s failed with status %d%s", method, path, response.StatusCode, details)
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(destination); err != nil {
 		return errors.New("Ninja returned an invalid JSON response")
