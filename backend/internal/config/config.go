@@ -56,7 +56,7 @@ func Load() (Config, error) {
 
 	sessionSecret := strings.TrimSpace(os.Getenv("SESSION_SECRET"))
 	appEnv := value("APP_ENV", "development")
-	ninjaBaseURL := strings.TrimSpace(os.Getenv("NINJA_BASE_URL"))
+	ninjaBaseURL := envFirst("NINJA_BASE_URL", "NINJA_API_BASE_URL")
 	if ninjaBaseURL == "" {
 		ninjaBaseURL = "https://api.sandbox.ninja.boucloud.io"
 		if appEnv == "production" {
@@ -75,7 +75,7 @@ func Load() (Config, error) {
 		ClerkJWKSURL:          strings.TrimSpace(os.Getenv("CLERK_JWKS_URL")),
 		ClerkAudience:         strings.TrimSpace(os.Getenv("CLERK_AUDIENCE")),
 		ClerkPublishableKey:   strings.TrimSpace(os.Getenv("VITE_CLERK_PUBLISHABLE_KEY")),
-		NinjaAPIKey:           strings.TrimSpace(os.Getenv("NINJA_API_KEY")),
+		NinjaAPIKey:           envFirst("NINJA_API_KEY", "NINJA_API_SECRET_KEY"),
 		NinjaFlowID:           strings.TrimSpace(os.Getenv("NINJA_FLOW_ID")),
 		NinjaBaseURL:          ninjaBaseURL,
 		PaystackKey:           paystackKey,
@@ -179,6 +179,15 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func envFirst(names ...string) string {
+	for _, name := range names {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func isHTTPSURL(raw string) bool {

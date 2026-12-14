@@ -43,6 +43,7 @@ type Verification struct {
 }
 
 type flow struct {
+	Name              string    `json:"name"`
 	ID                string    `json:"id"`
 	Status            string    `json:"status"`
 	Sandbox           bool      `json:"sandbox"`
@@ -55,7 +56,10 @@ type flow struct {
 }
 
 type flowRules struct {
-	Fields []flowRule `json:"fields"`
+	AllowTransposedNames bool       `json:"allow_transposed_names"`
+	AcceptScore          float64    `json:"accept_score"`
+	ReviewScore          float64    `json:"review_score"`
+	Fields               []flowRule `json:"fields"`
 }
 
 type flowRule struct {
@@ -84,6 +88,18 @@ func NewClient(apiKey, flowID, baseURL string) (*Client, error) {
 	if !flowIDPattern.MatchString(flowID) {
 		return nil, errors.New("NINJA_FLOW_ID is invalid")
 	}
+	return newAPIClient(apiKey, flowID, baseURL)
+}
+
+func NewFlowProvisioner(apiKey, baseURL string) (*Client, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return nil, ErrNotConfigured
+	}
+	return newAPIClient(apiKey, "", baseURL)
+}
+
+func newAPIClient(apiKey, flowID, baseURL string) (*Client, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		baseURL = "https://api.ninja.boucloud.io"
@@ -102,6 +118,87 @@ func NewClient(apiKey, flowID, baseURL string) (*Client, error) {
 		apiKey: apiKey, flowID: flowID, baseURL: baseURL,
 		client: &http.Client{Timeout: 20 * time.Second},
 	}, nil
+}
+
+func (c *Client) EnsurePaySplitFlow(ctx context.Context, redirectURL string) (string, error) {
+	if c == nil || c.apiKey == "" {
+		return "", ErrNotConfigured
+	}
+	if redirectURL != "" {
+		parsed, err := url.ParseRequestURI(redirectURL)
+		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" ||
+			parsed.Fragment != "" ||
+			(parsed.Scheme != "https" && !(parsed.Scheme == "http" &&
+				(parsed.Hostname() == "127.0.0.1" || parsed.Hostname() == "localhost"))) {
+			return "", errors.New("Ninja flow redirect URL must be HTTPS, or localhost for development")
+		}
+	}
+
+	var flows []flow
+	if err := c.request(ctx, http.MethodGet, "/api/flows?limit=100", nil, &flows); err != nil {
+		return "", fmt.Errorf("list Ninja Hosted KYC flows: %w", err)
+	}
+	var selected *flow
+	for i := range flows {
+		if flows[i].Name != paySplitFlowName {
+			continue
+		}
+		if selected != nil {
+			return "", errors.New("multiple Ninja flows use the PaySplit flow name; resolve duplicates before retrying")
+		}
+		selected = &flows[i]
+	}
+	if selected != nil {
+		if err := c.validateFlowID(ctx, selected.ID); err != nil {
+			return "", fmt.Errorf("existing PaySplit Ninja flow %s is not ready: %w", selected.ID, err)
+		}
+		return selected.ID, nil
+	}
+
+	payload := hostedFlowRequest{
+		Name:    paySplitFlowName,
+		IDTypes: []string{"nin"},
+		Rules: flowRules{
+			AllowTransposedNames: true,
+			AcceptScore:          0.90,
+			ReviewScore:          0.60,
+			Fields: []flowRule{
+				{Field: "first_name", Match: "exact_ci", Source: "business", Required: true},
+				{Field: "last_name", Match: "exact_ci", Source: "business", Required: true},
+			},
+		},
+		SelfieRequired:    true,
+		LivenessRequired:  true,
+		SelfieThreshold:   85,
+		LivenessThreshold: 90,
+		RedirectURL:       redirectURL,
+	}
+	var response struct {
+		ID string `json:"id"`
+	}
+	if err := c.request(ctx, http.MethodPost, "/api/flows", payload, &response); err != nil {
+		return "", fmt.Errorf("create Ninja Hosted KYC flow: %w", err)
+	}
+	if !flowIDPattern.MatchString(response.ID) {
+		return "", errors.New("Ninja created a flow but returned an invalid flow ID")
+	}
+	if err := c.validateFlowID(ctx, response.ID); err != nil {
+		return "", fmt.Errorf("Ninja created flow %s but it is not ready: %w", response.ID, err)
+	}
+	return response.ID, nil
+}
+
+const paySplitFlowName = "PaySplit NIN Verification"
+
+type hostedFlowRequest struct {
+	Name              string    `json:"name"`
+	IDTypes           []string  `json:"id_types"`
+	Rules             flowRules `json:"rules"`
+	SelfieRequired    bool      `json:"selfie_required"`
+	LivenessRequired  bool      `json:"liveness_required"`
+	SelfieThreshold   float64   `json:"selfie_threshold"`
+	LivenessThreshold float64   `json:"liveness_threshold"`
+	RedirectURL       string    `json:"redirect_url,omitempty"`
 }
 
 func (c *Client) IsConfigured() bool {
@@ -191,7 +288,22 @@ func (c *Client) validateFlow(ctx context.Context) error {
 			selected = &flows[i]
 		}
 	}
-	if selected == nil || selected.Status != "active" || selected.Sandbox != c.isSandbox() ||
+	if selected == nil {
+		return errors.New("configured Ninja flow must be active and require NIN, name matching, selfie, and liveness")
+	}
+	return validateFlow(selected, c.isSandbox())
+}
+
+func (c *Client) validateFlowID(ctx context.Context, id string) error {
+	client, err := NewClient(c.apiKey, id, c.baseURL)
+	if err != nil {
+		return err
+	}
+	return client.validateFlow(ctx)
+}
+
+func validateFlow(selected *flow, sandbox bool) error {
+	if selected.Status != "active" || selected.Sandbox != sandbox ||
 		len(selected.IDTypes) != 1 || selected.IDTypes[0] != "nin" ||
 		!selected.SelfieRequired || !selected.LivenessRequired ||
 		selected.SelfieThreshold < 85 || selected.SelfieThreshold > 100 ||
@@ -250,7 +362,7 @@ func validScore(score *float64) bool {
 }
 
 func (c *Client) request(ctx context.Context, method, path string, payload, destination any) error {
-	if !c.IsConfigured() {
+	if c == nil || c.apiKey == "" {
 		return ErrNotConfigured
 	}
 	var body io.Reader
@@ -276,7 +388,7 @@ func (c *Client) request(ctx context.Context, method, path string, payload, dest
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("Ninja request failed with status %d", response.StatusCode)
+		return fmt.Errorf("Ninja %s %s failed with status %d", method, path, response.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(destination); err != nil {
 		return errors.New("Ninja returned an invalid JSON response")

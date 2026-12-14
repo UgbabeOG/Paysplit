@@ -34,6 +34,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "provision-ninja-flow" {
+		if err := provisionNinjaFlow(); err != nil {
+			slog.Error("ninja_flow_provisioning_failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "worker" {
 		if err := runWorker(); err != nil {
 			slog.Error("worker_exit", "error", err)
@@ -45,6 +52,44 @@ func main() {
 		slog.Error("api_exit", "error", err)
 		os.Exit(1)
 	}
+}
+
+func provisionNinjaFlow() error {
+	loadDotEnv()
+	apiKey := strings.TrimSpace(os.Getenv("NINJA_API_KEY"))
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(os.Getenv("NINJA_API_SECRET_KEY"))
+	}
+	if apiKey == "" {
+		return errors.New("NINJA_API_KEY is required to provision the Ninja Hosted KYC flow")
+	}
+	baseURL := strings.TrimSpace(os.Getenv("NINJA_BASE_URL"))
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("NINJA_API_BASE_URL"))
+	}
+	if baseURL == "" {
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production") {
+			baseURL = "https://api.ninja.boucloud.io"
+		} else {
+			baseURL = "https://api.sandbox.ninja.boucloud.io"
+		}
+	}
+	redirectURL := strings.TrimSpace(os.Getenv("APP_URL"))
+	if redirectURL != "" {
+		redirectURL = strings.TrimRight(redirectURL, "/") + "/kyc"
+	}
+	provisioner, err := ninja.NewFlowProvisioner(apiKey, baseURL)
+	if err != nil {
+		return fmt.Errorf("configure Ninja flow provisioner: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	flowID, err := provisioner.EnsurePaySplitFlow(ctx, redirectURL)
+	if err != nil {
+		return fmt.Errorf("provision Ninja Hosted KYC flow: %w", err)
+	}
+	fmt.Printf("NINJA_FLOW_ID=%s\n", flowID)
+	return nil
 }
 
 func loadDotEnv() {
@@ -120,12 +165,12 @@ func run() error {
 		}
 		paystackClient.SetWebhookSecret(cfg.PaystackWebhookSecret)
 	}
-	var ninjaClient *ninja.Client
-	if cfg.NinjaAPIKey != "" || cfg.NinjaFlowID != "" {
-		ninjaClient, err = ninja.NewClient(cfg.NinjaAPIKey, cfg.NinjaFlowID, cfg.NinjaBaseURL)
-		if err != nil {
-			return fmt.Errorf("configure Ninja KYC: %w", err)
-		}
+	ninjaClient, missingNinjaConfig, err := newNinjaClient(cfg)
+	if err != nil {
+		return fmt.Errorf("configure Ninja KYC: %w", err)
+	}
+	if len(missingNinjaConfig) > 0 && (cfg.NinjaAPIKey != "" || cfg.NinjaFlowID != "") {
+		logger.Warn("ninja_kyc_unavailable", "missing", missingNinjaConfig)
 	}
 
 	notifier := notifications.NewService(pool, cfg.ResendAPIKey, cfg.ResendFromEmail)
@@ -197,6 +242,25 @@ func run() error {
 	}
 	<-workerDone
 	return nil
+}
+
+func newNinjaClient(cfg config.Config) (*ninja.Client, []string, error) {
+	var missing []string
+	if cfg.NinjaAPIKey == "" {
+		missing = append(missing, "NINJA_API_KEY")
+	}
+	if cfg.NinjaFlowID == "" {
+		missing = append(missing, "NINJA_FLOW_ID")
+	}
+	if len(missing) > 0 {
+		return nil, missing, nil
+	}
+
+	client, err := ninja.NewClient(cfg.NinjaAPIKey, cfg.NinjaFlowID, cfg.NinjaBaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client, nil, nil
 }
 
 func runWorker() error {

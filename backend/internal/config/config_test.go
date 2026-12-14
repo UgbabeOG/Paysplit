@@ -15,6 +15,24 @@ func TestLoadRequiresDatabaseURL(t *testing.T) {
 	}
 }
 
+func TestLoadSupportsNinjaSecretAndBaseURLAliases(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("DATABASE_URL", "postgres://example:example@localhost:5432/paysplit")
+	t.Setenv("NINJA_API_KEY", "")
+	t.Setenv("NINJA_API_SECRET_KEY", "sk_test_alias")
+	t.Setenv("NINJA_BASE_URL", "")
+	t.Setenv("NINJA_API_BASE_URL", "https://api.sandbox.ninja.boucloud.io")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.NinjaAPIKey != "sk_test_alias" || cfg.NinjaBaseURL != "https://api.sandbox.ninja.boucloud.io" {
+		t.Fatalf("Ninja config did not use aliases: key set=%t, base URL=%q",
+			cfg.NinjaAPIKey != "", cfg.NinjaBaseURL)
+	}
+}
+
 func TestLoadProductionRejectsLivePaystackKey(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("DATABASE_URL", "postgres://example:example@localhost:5432/paysplit")

@@ -1,34 +1,81 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PaySplitAuthProvider, usePaySplitAuth } from './lib/authContext.tsx';
 import { ThemeProvider } from './lib/themeContext.tsx';
-import { LandingPage } from './pages/LandingPage.tsx';
-import {
-  ForgotPasswordPage,
-  LoginPage,
-  OnboardingPage,
-  RegisterPage,
-  ResetPasswordPage,
-} from './pages/AuthPages.tsx';
-import { DashboardPage } from './pages/DashboardPage.tsx';
-import { KycPage } from './pages/KycPage.tsx';
-import { SalarySettingsPage } from './pages/SalarySettingsPage.tsx';
-import { BeneficiaryDetailPage, BeneficiariesPage } from './pages/BeneficiariesPage.tsx';
-import { RuleDetailPage, RulesPage } from './pages/RulesPage.tsx';
-import { SavingsPage, WalletDetailPage } from './pages/SavingsPage.tsx';
-import { CycleDetailPage, CyclesPage } from './pages/CyclesPage.tsx';
-import {
-  ReceiptPage,
-  StatementsPage,
-  TransactionDetailPage,
-  TransactionsPage,
-} from './pages/TransactionsPage.tsx';
-import {
-  NotificationsPage,
-  ProfileSettingsPage,
-} from './pages/NotificationsAndProfilePages.tsx';
-import { AdminPage } from './pages/AdminPage.tsx';
+
+const LandingPage = lazy(() =>
+  import('./pages/LandingPage.tsx').then((module) => ({ default: module.LandingPage })),
+);
+const LoginPage = lazy(() =>
+  import('./pages/AuthPages.tsx').then((module) => ({ default: module.LoginPage })),
+);
+const RegisterPage = lazy(() =>
+  import('./pages/AuthPages.tsx').then((module) => ({ default: module.RegisterPage })),
+);
+const ForgotPasswordPage = lazy(() =>
+  import('./pages/AuthPages.tsx').then((module) => ({ default: module.ForgotPasswordPage })),
+);
+const ResetPasswordPage = lazy(() =>
+  import('./pages/AuthPages.tsx').then((module) => ({ default: module.ResetPasswordPage })),
+);
+const OnboardingPage = lazy(() =>
+  import('./pages/AuthPages.tsx').then((module) => ({ default: module.OnboardingPage })),
+);
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage.tsx').then((module) => ({ default: module.DashboardPage })),
+);
+const KycPage = lazy(() =>
+  import('./pages/KycPage.tsx').then((module) => ({ default: module.KycPage })),
+);
+const SalarySettingsPage = lazy(() =>
+  import('./pages/SalarySettingsPage.tsx').then((module) => ({ default: module.SalarySettingsPage })),
+);
+const BeneficiariesPage = lazy(() =>
+  import('./pages/BeneficiariesPage.tsx').then((module) => ({ default: module.BeneficiariesPage })),
+);
+const BeneficiaryDetailPage = lazy(() =>
+  import('./pages/BeneficiariesPage.tsx').then((module) => ({ default: module.BeneficiaryDetailPage })),
+);
+const RulesPage = lazy(() =>
+  import('./pages/RulesPage.tsx').then((module) => ({ default: module.RulesPage })),
+);
+const RuleDetailPage = lazy(() =>
+  import('./pages/RulesPage.tsx').then((module) => ({ default: module.RuleDetailPage })),
+);
+const SavingsPage = lazy(() =>
+  import('./pages/SavingsPage.tsx').then((module) => ({ default: module.SavingsPage })),
+);
+const WalletDetailPage = lazy(() =>
+  import('./pages/SavingsPage.tsx').then((module) => ({ default: module.WalletDetailPage })),
+);
+const CycleDetailPage = lazy(() =>
+  import('./pages/CyclesPage.tsx').then((module) => ({ default: module.CycleDetailPage })),
+);
+const CyclesPage = lazy(() =>
+  import('./pages/CyclesPage.tsx').then((module) => ({ default: module.CyclesPage })),
+);
+const TransactionsPage = lazy(() =>
+  import('./pages/TransactionsPage.tsx').then((module) => ({ default: module.TransactionsPage })),
+);
+const TransactionDetailPage = lazy(() =>
+  import('./pages/TransactionsPage.tsx').then((module) => ({ default: module.TransactionDetailPage })),
+);
+const ReceiptPage = lazy(() =>
+  import('./pages/TransactionsPage.tsx').then((module) => ({ default: module.ReceiptPage })),
+);
+const StatementsPage = lazy(() =>
+  import('./pages/TransactionsPage.tsx').then((module) => ({ default: module.StatementsPage })),
+);
+const NotificationsPage = lazy(() =>
+  import('./pages/NotificationsAndProfilePages.tsx').then((module) => ({ default: module.NotificationsPage })),
+);
+const ProfileSettingsPage = lazy(() =>
+  import('./pages/NotificationsAndProfilePages.tsx').then((module) => ({ default: module.ProfileSettingsPage })),
+);
+const AdminPage = lazy(() =>
+  import('./pages/AdminPage.tsx').then((module) => ({ default: module.AdminPage })),
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -60,6 +107,13 @@ export default function App() {
       <QueryClientProvider client={queryClient}>
         <PaySplitAuthProvider>
           <BrowserRouter>
+            <Suspense
+              fallback={
+                <div className="min-h-screen flex items-center justify-center bg-app text-sm text-ink-3">
+                  Loading PaySplit...
+                </div>
+              }
+            >
             <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/login/*" element={<LoginPage />} />
@@ -223,6 +277,7 @@ export default function App() {
             />
             <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </Suspense>
           </BrowserRouter>
         </PaySplitAuthProvider>
       </QueryClientProvider>
