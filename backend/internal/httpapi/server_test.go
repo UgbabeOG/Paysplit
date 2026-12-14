@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
@@ -97,6 +98,13 @@ func TestAuthConfigLocalModeAndUserAdminJWTIsolation(t *testing.T) {
 		t.Fatalf("local auth/config = %d %q", cfgRes.Code, cfgRes.Body.String())
 	}
 
+	localRegisterReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{}`))
+	localRegisterRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(localRegisterRes, localRegisterReq)
+	if localRegisterRes.Code != http.StatusBadRequest {
+		t.Fatalf("local registration = %d, want request validation response 400", localRegisterRes.Code)
+	}
+
 	userToken, err := security.SignJWT(security.SessionClaims{
 		Subject:      "11111111-1111-4111-8111-111111111111",
 		Email:        "user@example.com",
@@ -149,6 +157,49 @@ func TestAuthConfigLocalModeAndUserAdminJWTIsolation(t *testing.T) {
 	server.Handler().ServeHTTP(badUUIDRes, badUUIDReq)
 	if badUUIDRes.Code != http.StatusBadRequest {
 		t.Fatalf("invalid user UUID status = %d, want 400", badUUIDRes.Code)
+	}
+}
+
+func TestClerkModeRejectsLocalAuthEndpointsAndTokens(t *testing.T) {
+	verifier, err := auth.NewVerifier("https://issuer.example.test", "", "https://issuer.example.test/.well-known/jwks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := strings.Repeat("s", 40)
+	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), verifier, "pk_test", testClerkDirectory{}, nil)
+	server.ConfigureRuntime(RuntimeOptions{
+		SessionSecret: secret,
+		AppEnv:        "production",
+	})
+
+	localToken, err := security.SignJWT(security.SessionClaims{
+		Subject:      "11111111-1111-4111-8111-111111111111",
+		Email:        "unverified@example.test",
+		Role:         "user",
+		TokenVersion: 1,
+	}, secret, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{
+		"/api/v1/auth/register",
+		"/api/v1/auth/login",
+	} {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		if response.Code != http.StatusForbidden {
+			t.Errorf("%s status = %d, want 403", path, response.Code)
+		}
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	request.Header.Set("Authorization", "Bearer "+localToken)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("local JWT on protected profile = %d, want 401", response.Code)
 	}
 }
 

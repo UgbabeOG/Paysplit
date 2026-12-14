@@ -29,11 +29,35 @@ func TestLoadProductionRejectsLivePaystackKey(t *testing.T) {
 	t.Setenv("KYC_ENCRYPTION_KEY", strings.Repeat("ab", 32))
 	t.Setenv("KYC_HMAC_KEY", strings.Repeat("cd", 32))
 	t.Setenv("RESEND_API_KEY", "resend")
+	t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
 	t.Setenv("ADMIN_PASSCODE", strings.Repeat("x", 32))
 
 	_, err := Load()
 	if err == nil || !strings.Contains(err.Error(), "locked to Paystack test mode") {
 		t.Fatalf("Load() error = %v, want live Paystack key rejected", err)
+	}
+}
+
+func TestLoadProductionRequiresSessionSecret(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("DATABASE_URL", "postgres://example:example@localhost:5432/paysplit")
+	t.Setenv("CORS_ORIGIN", "https://app.example.test")
+	t.Setenv("CLERK_ISSUER", "https://accounts.example.test")
+	t.Setenv("CLERK_JWKS_URL", "https://accounts.example.test/.well-known/jwks.json")
+	t.Setenv("CLERK_SECRET_KEY", "sk_test_example")
+	t.Setenv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example")
+	t.Setenv("NINJA_API_KEY", "sk_test_example")
+	t.Setenv("NINJA_FLOW_ID", "vf_test")
+	t.Setenv("PAYSTACK_SECRET_KEY", "sk_test_example")
+	t.Setenv("KYC_ENCRYPTION_KEY", strings.Repeat("ab", 32))
+	t.Setenv("KYC_HMAC_KEY", strings.Repeat("cd", 32))
+	t.Setenv("RESEND_API_KEY", "resend")
+	t.Setenv("ADMIN_PASSCODE", strings.Repeat("x", 32))
+	t.Setenv("SESSION_SECRET", "")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "SESSION_SECRET") {
+		t.Fatalf("Load() error = %v, want SESSION_SECRET requirement", err)
 	}
 }
 

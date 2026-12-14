@@ -2,7 +2,7 @@
 
 Both the **Go REST API (`backend/internal/httpapi`)** and the transition **TypeScript/Express bridge (`src/server/app.ts`)** implement the full `/api/v1/*` contract below.
 
-All authenticated user endpoints require `Authorization: Bearer <user_token>` (`role === 'user'` or Clerk RS256 token) with live `token_version` validation. Admin endpoints require an isolated `role === 'admin'` Bearer token issued by `/api/v1/admin/bootstrap` or `/api/v1/admin/login`. User JWTs are rejected on admin routes (`401`), and admin JWTs are rejected on user routes (`403`).
+All authenticated user endpoints require `Authorization: Bearer <user_token>` (`role === 'user'` local JWT in development/test, or Clerk RS256 token in production) with live `token_version` validation. Local password-auth endpoints are disabled when Clerk is active and in production. Admin endpoints require an isolated `role === 'admin'` Bearer token issued by `/api/v1/admin/bootstrap` or `/api/v1/admin/login`. User JWTs are rejected on admin routes (`401`), and admin JWTs are rejected on user routes (`403`).
 
 ## Health & Config
 - `GET /health` — Process liveness and provider availability summary (`status`, `authMode`, `paystackConfigured`, `ninjaConfigured`, `resendConfigured`)

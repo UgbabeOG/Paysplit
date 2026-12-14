@@ -131,6 +131,7 @@ func Load() (Config, error) {
 			"KYC_ENCRYPTION_KEY":         cfg.KYCEncryptionKey,
 			"KYC_HMAC_KEY":               cfg.KYCHMACKey,
 			"RESEND_API_KEY":             cfg.ResendAPIKey,
+			"SESSION_SECRET":             cfg.SessionSecret,
 			"ADMIN_PASSCODE":             cfg.AdminPasscode,
 		}
 		var missing []string
@@ -160,12 +161,15 @@ func Load() (Config, error) {
 		if key, ok := decodeKey(cfg.KYCHMACKey); !ok || len(key) < 32 {
 			return Config{}, fmt.Errorf("KYC_HMAC_KEY must be at least 32 bytes encoded as hex or base64")
 		}
-		if cfg.SessionSecret != "" && len(cfg.SessionSecret) < 32 {
+		if len(cfg.SessionSecret) < 32 {
 			return Config{}, fmt.Errorf("SESSION_SECRET must contain at least 32 characters in production")
 		}
 	}
 
 	if cfg.SessionSecret == "" {
+		if cfg.AppEnv == "production" {
+			return Config{}, fmt.Errorf("SESSION_SECRET is required in production")
+		}
 		// Ephemeral CSPRNG fallback for non-production local sessions / admin portal signing
 		buf := make([]byte, 32)
 		if _, err := rand.Read(buf); err != nil {

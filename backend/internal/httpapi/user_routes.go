@@ -26,9 +26,31 @@ type userIDContextKey struct{}
 
 var countryCodePattern = regexp.MustCompile(`^[A-Za-z]{2}$`)
 
+func (s *Server) clerkAuthEnabled() bool {
+	return s.auth != nil && s.clerkKey != "" && s.clerkDirectory != nil
+}
+
+func (s *Server) localAuthEnabled() bool {
+	return s.appEnv != "production" && !s.clerkAuthEnabled() && s.sessionSecret != ""
+}
+
+func (s *Server) requireLocalAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.appEnv == "production" || s.clerkAuthEnabled() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Local authentication is disabled"})
+			return
+		}
+		if s.sessionSecret == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Local authentication is not configured"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	}
+}
+
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.auth == nil && s.sessionSecret == "" {
+		if s.auth == nil && !s.localAuthEnabled() {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Authentication is not configured"})
 			return
 		}
@@ -45,8 +67,8 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		var userID string
 
-		// 1. Try local HS256 session JWT first if configured
-		if s.sessionSecret != "" {
+		// Local HS256 sessions are only valid when local auth is the active mode.
+		if s.localAuthEnabled() {
 			if claims, err := security.VerifyJWT(token, s.sessionSecret); err == nil {
 				if claims.Role != "user" {
 					writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin sessions cannot access user endpoints"})

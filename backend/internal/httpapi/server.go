@@ -155,18 +155,18 @@ func (s *Server) Handler() http.Handler {
 
 	// Auth config & local auth endpoints
 	mux.HandleFunc("GET /api/v1/auth/config", s.authConfiguration)
-	mux.HandleFunc("POST /api/v1/auth/register", s.withRateLimit(s.authLimiter, s.registerUser))
-	mux.HandleFunc("POST /api/v1/auth/login", s.withRateLimit(s.authLimiter, s.loginUser))
-	mux.HandleFunc("POST /api/v1/auth/logout", s.requireAuth(s.logoutUser))
-	mux.HandleFunc("POST /api/v1/auth/verify-email", s.requireAuth(s.verifyEmail))
-	mux.HandleFunc("POST /api/v1/auth/resend-verification", s.requireAuth(s.resendVerification))
-	mux.HandleFunc("POST /api/v1/auth/forgot-password", s.withRateLimit(s.authLimiter, s.forgotPassword))
-	mux.HandleFunc("POST /api/v1/auth/reset-password", s.withRateLimit(s.authLimiter, s.resetPassword))
+	mux.HandleFunc("POST /api/v1/auth/register", s.withRateLimit(s.authLimiter, s.requireLocalAuth(s.registerUser)))
+	mux.HandleFunc("POST /api/v1/auth/login", s.withRateLimit(s.authLimiter, s.requireLocalAuth(s.loginUser)))
+	mux.HandleFunc("POST /api/v1/auth/logout", s.requireLocalAuth(s.requireAuth(s.logoutUser)))
+	mux.HandleFunc("POST /api/v1/auth/verify-email", s.requireLocalAuth(s.requireAuth(s.verifyEmail)))
+	mux.HandleFunc("POST /api/v1/auth/resend-verification", s.requireLocalAuth(s.requireAuth(s.resendVerification)))
+	mux.HandleFunc("POST /api/v1/auth/forgot-password", s.withRateLimit(s.authLimiter, s.requireLocalAuth(s.forgotPassword)))
+	mux.HandleFunc("POST /api/v1/auth/reset-password", s.withRateLimit(s.authLimiter, s.requireLocalAuth(s.resetPassword)))
 
 	// Profile, security & onboarding
 	mux.HandleFunc("GET /api/v1/me", s.requireAuth(s.getProfile))
 	mux.HandleFunc("PUT /api/v1/me", s.requireAuth(s.updateProfile))
-	mux.HandleFunc("PUT /api/v1/me/password", s.requireAuth(s.changePassword))
+	mux.HandleFunc("PUT /api/v1/me/password", s.requireLocalAuth(s.requireAuth(s.changePassword)))
 	mux.HandleFunc("GET /api/v1/me/notification-preferences", s.requireAuth(s.getNotificationPreferences))
 	mux.HandleFunc("PUT /api/v1/me/notification-preferences", s.requireAuth(s.updateNotificationPreferences))
 	mux.HandleFunc("GET /api/v1/me/export", s.requireAuth(s.exportUserData))
@@ -260,7 +260,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	mode := "local"
-	if s.auth != nil && s.clerkKey != "" && s.clerkDirectory != nil {
+	if s.clerkAuthEnabled() {
 		mode = "clerk"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -288,7 +288,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
-	if s.auth != nil && s.clerkKey != "" && s.clerkDirectory != nil {
+	if s.clerkAuthEnabled() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authMode":            "clerk",
 			"clerkPublishableKey": s.clerkKey,
@@ -301,7 +301,7 @@ func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
 		})
 		return
 	}
-	if s.sessionSecret != "" {
+	if s.localAuthEnabled() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authMode":            "local",
 			"clerkPublishableKey": "",

@@ -4,6 +4,7 @@
 
 - Go startup requires an explicit `DATABASE_URL`; it has no in-memory or local-database production fallback.
 - Clerk JWT validation in Go pins RS256, verifies the signature against cached JWKS keys, and checks issuer, configured audience, expiration, and not-before. User-specific handlers derive the internal user ID from the verified subject mapping.
+- Local password authentication is limited to development and test. Production requires Clerk authentication and an explicitly configured `SESSION_SECRET` of at least 32 characters for server-side session signing; it never generates a production fallback.
 - CORS accepts the configured origin only; HTTP responses include `nosniff`, frame denial, referrer, and no-store headers.
 - Go HTTP logs contain method, path, status, and duration, not request bodies, tokens, or provider payloads.
 - Production configuration requires provider/auth/encryption/admin settings, insists on a strong admin passcode, and locks Paystack to test-mode keys while transfer safety is unresolved.
