@@ -82,7 +82,7 @@ export function LandingPage() {
                   <span className="text-brand-400">financial clarity.</span>
                 </h1>
                 <p className="mt-5 text-base sm:text-lg text-white/75 leading-relaxed max-w-xl">
-                  Receive your monthly salary into a dedicated Paystack virtual collection account.
+                  Receive your monthly salary into a dedicated Monnify virtual collection account.
                   PaySplit verifies the credit, enforces NIN identity checks and international document/liveness review, and calculates
                   fixed and percentage rules in integer kobo, and settles wallets and beneficiaries automatically.
                 </p>
@@ -208,11 +208,11 @@ export function LandingPage() {
                 <div className="flex items-center gap-3 text-brand-text">
                   <Landmark className="w-5 h-5" aria-hidden="true" />
                   <h3 className="text-base font-semibold text-ink">
-                    01. Dedicated Paystack Virtual Collection Account
+                    01. Dedicated Monnify Virtual Collection Account
                   </h3>
                 </div>
                 <p className="mt-3 text-sm text-ink-2 leading-relaxed">
-                  Each verified user receives a dedicated NUBAN collection account through Paystack. Inbound salary deposits are validated by HMAC-SHA512 signatures and API verification before triggering allocations.
+                  Each verified user receives a dedicated NUBAN collection account through Monnify. Inbound salary deposits are validated by HMAC-SHA512 signatures and API verification before triggering allocations.
                 </p>
               </div>
 

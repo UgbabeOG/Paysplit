@@ -14,6 +14,7 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
 	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/monnify"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
@@ -74,7 +75,7 @@ type RuntimeOptions struct {
 	DevAdminBootstrap bool
 	AppEnv            string
 	AppURL            string
-	PaystackClient    *paystack.Client
+	PaymentClient     bankProvider
 	Notifier          *notifications.Service
 	SplitService      *splits.Service
 }
@@ -99,9 +100,12 @@ func NewWithAuth(database *pgxpool.Pool, origin string, logger *slog.Logger, ver
 	server.auth = verifier
 	server.clerkKey = clerkPublishableKey
 	server.clerkDirectory = clerkDirectory
-	// A typed-nil *paystack.Client must not masquerade as a configured
+	// A typed-nil provider client must not masquerade as a configured
 	// provider inside the bankProvider interface.
 	if client, ok := paystackClient.(*paystack.Client); ok && client == nil {
+		paystackClient = nil
+	}
+	if client, ok := paystackClient.(*monnify.Client); ok && client == nil {
 		paystackClient = nil
 	}
 	server.paystack = paystackClient
@@ -125,9 +129,21 @@ func (s *Server) ConfigureRuntime(opts RuntimeOptions) {
 	if opts.AppURL != "" {
 		s.appURL = opts.AppURL
 	}
-	if opts.PaystackClient != nil {
-		s.paystack = opts.PaystackClient
-		s.paystackFull = opts.PaystackClient
+	if opts.PaymentClient != nil {
+		// Guard against typed-nil clients masquerading as configured providers.
+		nilClient := false
+		if client, ok := opts.PaymentClient.(*paystack.Client); ok && client == nil {
+			nilClient = true
+		}
+		if client, ok := opts.PaymentClient.(*monnify.Client); ok && client == nil {
+			nilClient = true
+		}
+		if !nilClient {
+			s.paystack = opts.PaymentClient
+			if full, ok := opts.PaymentClient.(paystackGateway); ok {
+				s.paystackFull = full
+			}
+		}
 	}
 	if opts.Notifier != nil {
 		s.notifier = opts.Notifier
@@ -253,7 +269,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/admin/users/{id}/test-payin", s.requireAdmin(s.adminTriggerTestPayIn))
 
 	// Webhooks
-	mux.HandleFunc("POST /api/v1/webhooks/payments", s.withRateLimit(s.webhookLimiter, s.paystackWebhook))
+	mux.HandleFunc("POST /api/v1/webhooks/monnify", s.withRateLimit(s.webhookLimiter, s.monnifyWebhook))
 
 	return s.securityHeaders(s.cors(s.requestLog(mux)))
 }
@@ -268,6 +284,7 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 		"timestamp":          time.Now().UTC().Format(time.RFC3339),
 		"authMode":           mode,
 		"paystackConfigured": s.paystack != nil,
+		"monnifyConfigured":  s.paystack != nil,
 		"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
 		"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
 	})
@@ -294,6 +311,7 @@ func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
 			"clerkPublishableKey": s.clerkKey,
 			"providers": map[string]any{
 				"paystackConfigured": s.paystack != nil,
+				"monnifyConfigured":  s.paystack != nil,
 				"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
 				"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
 				"databaseMode":       "postgres",
@@ -307,6 +325,7 @@ func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
 			"clerkPublishableKey": "",
 			"providers": map[string]any{
 				"paystackConfigured": s.paystack != nil,
+				"monnifyConfigured":  s.paystack != nil,
 				"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
 				"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
 				"databaseMode":       "postgres",

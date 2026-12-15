@@ -31,6 +31,10 @@ type Config struct {
 	PaystackMode          string
 	PaystackBaseURL       string
 	PaystackPublicKey     string
+	MonnifyAPIKey         string
+	MonnifySecretKey      string
+	MonnifyContractCode   string
+	MonnifyBaseURL        string
 	KYCEncryptionKey      string
 	KYCHMACKey            string
 	ResendAPIKey          string
@@ -63,6 +67,14 @@ func Load() (Config, error) {
 	}
 	paystackPublicKey := strings.TrimSpace(os.Getenv("PAYSTACK_PUBLIC_KEY"))
 
+	monnifyAPIKey := strings.TrimSpace(os.Getenv("MONNIFY_API_KEY"))
+	monnifySecretKey := strings.TrimSpace(os.Getenv("MONNIFY_SECRET_KEY"))
+	monnifyContractCode := strings.TrimSpace(os.Getenv("MONNIFY_CONTRACT_CODE"))
+	monnifyBaseURL := strings.TrimSpace(os.Getenv("MONNIFY_BASE_URL"))
+	if monnifyBaseURL == "" {
+		monnifyBaseURL = "https://sandbox.monnify.com"
+	}
+
 	sessionSecret := strings.TrimSpace(os.Getenv("SESSION_SECRET"))
 	appEnv := value("APP_ENV", "development")
 	ninjaBaseURL := envFirst("NINJA_BASE_URL", "NINJA_API_BASE_URL")
@@ -92,6 +104,10 @@ func Load() (Config, error) {
 		PaystackMode:          paystackMode,
 		PaystackBaseURL:       paystackBaseURL,
 		PaystackPublicKey:     paystackPublicKey,
+		MonnifyAPIKey:         monnifyAPIKey,
+		MonnifySecretKey:      monnifySecretKey,
+		MonnifyContractCode:   monnifyContractCode,
+		MonnifyBaseURL:        monnifyBaseURL,
 		KYCEncryptionKey:      strings.TrimSpace(os.Getenv("KYC_ENCRYPTION_KEY")),
 		KYCHMACKey:            strings.TrimSpace(os.Getenv("KYC_HMAC_KEY")),
 		ResendAPIKey:          strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
@@ -175,7 +191,9 @@ func Load() (Config, error) {
 			"CLERK_SECRET_KEY":           cfg.ClerkSecretKey,
 			"VITE_CLERK_PUBLISHABLE_KEY": cfg.ClerkPublishableKey,
 			"NINJA_API_KEY":              cfg.NinjaAPIKey,
-			"PAYSTACK_SECRET_KEY":        cfg.PaystackKey,
+			"MONNIFY_API_KEY":            cfg.MonnifyAPIKey,
+			"MONNIFY_SECRET_KEY":         cfg.MonnifySecretKey,
+			"MONNIFY_CONTRACT_CODE":      cfg.MonnifyContractCode,
 			"KYC_ENCRYPTION_KEY":         cfg.KYCEncryptionKey,
 			"KYC_HMAC_KEY":               cfg.KYCHMACKey,
 			"RESEND_API_KEY":             cfg.ResendAPIKey,
@@ -190,9 +208,6 @@ func Load() (Config, error) {
 		}
 		if len(missing) > 0 {
 			return Config{}, fmt.Errorf("production configuration is incomplete; missing: %s", strings.Join(missing, ", "))
-		}
-		if !strings.HasPrefix(cfg.PaystackKey, "sk_test_") {
-			return Config{}, fmt.Errorf("production is locked to Paystack test mode (PAYSTACK_MODE=test); PAYSTACK_SECRET_KEY must begin with sk_test_ until live transfers are certified")
 		}
 		if len(cfg.AdminPasscode) < 32 {
 			return Config{}, fmt.Errorf("ADMIN_PASSCODE must contain at least 32 characters in production")

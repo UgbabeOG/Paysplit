@@ -15,29 +15,46 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
 )
 
-type paystackWebhookPayload struct {
-	Event string `json:"event"`
-	Data  struct {
-		ID            any    `json:"id"`
-		Reference     string `json:"reference"`
-		TransferCode  string `json:"transfer_code"`
-		Status        string `json:"status"`
-		Amount        int64  `json:"amount"`
-		Channel       string `json:"channel"`
-		Reason        string `json:"reason"`
-		PaidAt        string `json:"paid_at"`
-		Authorization struct {
-			ReceiverAccountNumber string `json:"receiver_bank_account_number"`
-			SenderBank            string `json:"sender_bank"`
-			SenderName            string `json:"sender_name"`
-		} `json:"authorization"`
-		Metadata struct {
-			ReceiverAccountNumber string `json:"receiver_account_number"`
-		} `json:"metadata"`
-	} `json:"data"`
+// monnifyWebhookPayload mirrors Monnify's transaction notification envelope.
+// Amounts arrive in naira; conversion to kobo happens in the provider client
+// during API verification, never from the webhook body alone.
+type monnifyWebhookPayload struct {
+	EventType string `json:"eventType"`
+	EventData struct {
+		TransactionReference string `json:"transactionReference"`
+		PaymentReference     string `json:"paymentReference"`
+		Reference            string `json:"reference"`
+		PaymentStatus        string `json:"paymentStatus"`
+		PaymentMethod        string `json:"paymentMethod"`
+		PaidOn               string `json:"paidOn"`
+		Product              struct {
+			Reference string `json:"reference"`
+			Type      string `json:"type"`
+		} `json:"product"`
+		DestinationAccountInformation struct {
+			AccountNumber string `json:"accountNumber"`
+		} `json:"destinationAccountInformation"`
+		PaymentSourceInformation []struct {
+			AccountName string `json:"accountName"`
+			BankName    string `json:"bankName"`
+		} `json:"paymentSourceInformation"`
+		Customer struct {
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		} `json:"customer"`
+	} `json:"eventData"`
 }
 
-func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
+type signaturePolicy interface {
+	SignatureRequired() bool
+}
+
+// monnifyWebhook processes Monnify notifications. The raw body is verified
+// with HMAC-SHA512 (header monnify-signature) whenever a signature is present,
+// and always required in live mode. Every collection notification is
+// independently re-verified through the Monnify API before any value is
+// recorded, and events are deduplicated on the provider transaction reference.
+func (s *Server) monnifyWebhook(w http.ResponseWriter, r *http.Request) {
 	if s.paystack == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Payment provider is not configured"})
 		return
@@ -47,12 +64,17 @@ func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid webhook body"})
 		return
 	}
-	signature := r.Header.Get("x-paystack-signature")
-	if !s.paystack.VerifyWebhookSignature(raw, signature) {
+	signature := strings.TrimSpace(r.Header.Get("monnify-signature"))
+	signatureValid := s.paystack.VerifyWebhookSignature(raw, signature)
+	required := true
+	if policy, ok := s.paystack.(signaturePolicy); ok {
+		required = policy.SignatureRequired()
+	}
+	if (signature != "" && !signatureValid) || (signature == "" && required) {
 		eventID := "invalid-" + sha256Hex(raw)
 		_, _ = s.database.Exec(r.Context(), `
 			INSERT INTO webhook_events (provider, provider_event_id, event_type, signature_valid, payload, status, error_message)
-			VALUES ('paystack', $1, 'invalid_signature', FALSE, $2::jsonb, 'ignored', 'Invalid Paystack webhook signature')
+			VALUES ('monnify', $1, 'invalid_signature', FALSE, $2::jsonb, 'ignored', 'Invalid Monnify webhook signature')
 			ON CONFLICT (provider, provider_event_id) DO NOTHING`,
 			eventID, string(raw),
 		)
@@ -60,32 +82,34 @@ func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var payload paystackWebhookPayload
+	var payload monnifyWebhookPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid webhook payload"})
 		return
 	}
 
-	reference := strings.TrimSpace(payload.Data.Reference)
-	eventType := strings.TrimSpace(payload.Event)
+	transactionReference := strings.TrimSpace(payload.EventData.TransactionReference)
+	paymentReference := strings.TrimSpace(payload.EventData.PaymentReference)
+	eventReference := fallbackStr(transactionReference, fallbackStr(paymentReference, strings.TrimSpace(payload.EventData.Reference)))
+	eventType := strings.TrimSpace(payload.EventType)
 	if eventType == "" {
 		eventType = "unknown"
 	}
-	eventID := eventType + ":" + fallbackStr(stringifyWebhookID(payload.Data.ID), fallbackStr(reference, sha256Hex(raw)))
+	eventID := eventType + ":" + fallbackStr(eventReference, sha256Hex(raw))
 
 	var webhookID string
 	err = s.database.QueryRow(r.Context(), `
 		INSERT INTO webhook_events (provider, provider_event_id, event_type, signature_valid, payload, status)
-		VALUES ('paystack', $1, $2, TRUE, $3::jsonb, 'received')
+		VALUES ('monnify', $1, $2, $3, $4::jsonb, 'received')
 		ON CONFLICT (provider, provider_event_id) DO NOTHING
 		RETURNING id::text`,
-		eventID, eventType, string(raw),
+		eventID, eventType, signatureValid, string(raw),
 	).Scan(&webhookID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Allow retry if previously marked 'failed'
 		retryErr := s.database.QueryRow(r.Context(), `
 			UPDATE webhook_events SET status = 'received', error_message = ''
-			WHERE provider = 'paystack' AND provider_event_id = $1 AND status = 'failed'
+			WHERE provider = 'monnify' AND provider_event_id = $1 AND status = 'failed'
 			RETURNING id::text`,
 			eventID,
 		).Scan(&webhookID)
@@ -106,10 +130,10 @@ func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
 	webhookStatus := "ignored"
 	webhookError := ""
 
-	switch eventType {
-	case "charge.success":
-		if reference != "" {
-			verified, verifyErr := s.paystack.VerifyIncomingPayment(r.Context(), reference)
+	switch {
+	case strings.EqualFold(eventType, "SUCCESSFUL_TRANSACTION"):
+		if eventReference != "" {
+			verified, verifyErr := s.paystack.VerifyIncomingPayment(r.Context(), eventReference)
 			if verifyErr != nil {
 				webhookStatus = "failed"
 				webhookError = "Provider incoming payment verification failed"
@@ -121,11 +145,11 @@ func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			accountNumber := fallbackStr(verified.AccountNumber, fallbackStr(payload.Data.Authorization.ReceiverAccountNumber, payload.Data.Metadata.ReceiverAccountNumber))
-			channel := strings.ToLower(strings.TrimSpace(fallbackStr(verified.Channel, payload.Data.Channel)))
-			if channel != "" && channel != "dedicated_nuban" {
+			accountNumber := fallbackStr(verified.AccountNumber, payload.EventData.DestinationAccountInformation.AccountNumber)
+			channel := strings.ToLower(strings.TrimSpace(verified.Channel))
+			if channel != "" && channel != "reserved_account" {
 				webhookStatus = "ignored"
-				webhookError = "Non-dedicated_nuban channel ignored: " + channel
+				webhookError = "Non-reserved-account channel ignored: " + channel
 			} else if accountNumber == "" {
 				webhookStatus = "ignored"
 				webhookError = "Missing receiver collection account number"
@@ -143,14 +167,20 @@ func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
 					webhookStatus = "failed"
 					webhookError = lookupErr.Error()
 				} else if s.splits != nil {
+					senderName := payload.EventData.Customer.Name
+					senderBank := ""
+					if len(payload.EventData.PaymentSourceInformation) > 0 {
+						senderName = fallbackStr(payload.EventData.PaymentSourceInformation[0].AccountName, senderName)
+						senderBank = payload.EventData.PaymentSourceInformation[0].BankName
+					}
 					res, recErr := s.splits.RecordIncomingSalaryPayment(r.Context(), splits.IncomingSalaryInput{
 						UserID:              userID,
 						CollectionAccountID: caID,
 						ProviderReference:   verified.Reference,
 						GrossAmountKobo:     verified.AmountKobo,
-						SenderName:          fallbackStr(verified.SenderName, payload.Data.Authorization.SenderName),
-						SenderBank:          fallbackStr(verified.SenderBank, payload.Data.Authorization.SenderBank),
-						ReceivedAt:          fallbackStr(verified.PaidAt, payload.Data.PaidAt),
+						SenderName:          fallbackStr(verified.SenderName, senderName),
+						SenderBank:          fallbackStr(verified.SenderBank, senderBank),
+						ReceivedAt:          fallbackStr(verified.PaidAt, payload.EventData.PaidOn),
 					})
 					if recErr != nil {
 						webhookStatus = "failed"
@@ -163,9 +193,9 @@ func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-	case "transfer.success", "transfer.failed", "transfer.reversed":
-		if reference != "" && s.paystackFull != nil && s.splits != nil {
-			verified, verifyErr := s.paystackFull.VerifyTransfer(r.Context(), reference)
+	case strings.Contains(strings.ToUpper(eventType), "DISBURSE"):
+		if eventReference != "" && s.paystackFull != nil && s.splits != nil {
+			verified, verifyErr := s.paystackFull.VerifyTransfer(r.Context(), eventReference)
 			if verifyErr != nil {
 				webhookStatus = "failed"
 				webhookError = "Transfer verification failed: " + verifyErr.Error()
@@ -176,7 +206,7 @@ func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
 					SELECT id::text, COALESCE(allocation_id::text, ''), user_id::text,
 					       COALESCE(salary_cycle_id::text, ''), destination_label, amount_kobo, status
 					FROM payment_transactions WHERE provider_reference = $1 LIMIT 1`,
-					reference,
+					eventReference,
 				).Scan(&txID, &allocID, &userID, &cycleID, &destLabel, &amtKobo, &txStatus)
 				if findErr == nil {
 					webhookStatus = "processed"
@@ -186,7 +216,7 @@ func (s *Server) paystackWebhook(w http.ResponseWriter, r *http.Request) {
 							_, _, _, _, _, _ = s.splits.RecomputeCycleStatus(r.Context(), cycleID)
 						}
 					} else if verified.Status == "failed" && txStatus != "successful" && txStatus != "reversed" {
-						reason := fallbackStr(verified.FailureReason, fallbackStr(payload.Data.Reason, "Transfer failed"))
+						reason := fallbackStr(verified.FailureReason, "Transfer failed")
 						_ = s.splits.MarkBeneficiaryTransferFailed(r.Context(), txID, allocID, reason)
 						if cycleID != "" {
 							_, _, _, _, _, _ = s.splits.RecomputeCycleStatus(r.Context(), cycleID)

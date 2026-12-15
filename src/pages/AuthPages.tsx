@@ -642,7 +642,7 @@ export function OnboardingPage() {
           <div>
             <div className="text-sm font-semibold text-ink">1. Salary Collection Account</div>
             <p className="text-xs text-ink-3 mt-0.5">
-              Verify KYC to unlock a dedicated Paystack NUBAN for employer deposits.
+              Verify KYC to unlock a dedicated Monnify NUBAN for employer deposits.
             </p>
           </div>
         </div>

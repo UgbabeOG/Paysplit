@@ -33,7 +33,7 @@ func TestLoadSupportsNinjaSecretAndBaseURLAliases(t *testing.T) {
 	}
 }
 
-func TestLoadProductionRejectsLivePaystackKey(t *testing.T) {
+func TestLoadProductionRequiresMonnifyCredentials(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("DATABASE_URL", "postgres://example:example@localhost:5432/paysplit")
 	t.Setenv("CORS_ORIGIN", "https://app.example.test")
@@ -43,7 +43,9 @@ func TestLoadProductionRejectsLivePaystackKey(t *testing.T) {
 	t.Setenv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example")
 	t.Setenv("NINJA_API_KEY", "sk_test_example")
 	t.Setenv("NINJA_FLOW_ID", "vf_test")
-	t.Setenv("PAYSTACK_SECRET_KEY", "sk_live_never-allowed-here")
+	t.Setenv("MONNIFY_API_KEY", "")
+	t.Setenv("MONNIFY_SECRET_KEY", "")
+	t.Setenv("MONNIFY_CONTRACT_CODE", "")
 	t.Setenv("KYC_ENCRYPTION_KEY", strings.Repeat("ab", 32))
 	t.Setenv("KYC_HMAC_KEY", strings.Repeat("cd", 32))
 	t.Setenv("RESEND_API_KEY", "resend")
@@ -51,8 +53,8 @@ func TestLoadProductionRejectsLivePaystackKey(t *testing.T) {
 	t.Setenv("ADMIN_PASSCODE", strings.Repeat("x", 32))
 
 	_, err := Load()
-	if err == nil || !strings.Contains(err.Error(), "locked to Paystack test mode") {
-		t.Fatalf("Load() error = %v, want live Paystack key rejected", err)
+	if err == nil || !strings.Contains(err.Error(), "MONNIFY_API_KEY") {
+		t.Fatalf("Load() error = %v, want Monnify credentials requirement", err)
 	}
 }
 
@@ -67,6 +69,9 @@ func TestLoadProductionRequiresSessionSecret(t *testing.T) {
 	t.Setenv("NINJA_API_KEY", "sk_test_example")
 	t.Setenv("NINJA_FLOW_ID", "vf_test")
 	t.Setenv("PAYSTACK_SECRET_KEY", "sk_test_example")
+	t.Setenv("MONNIFY_API_KEY", "MK_TEST_example")
+	t.Setenv("MONNIFY_SECRET_KEY", "monnify-test-secret")
+	t.Setenv("MONNIFY_CONTRACT_CODE", "TESTCONTRACT1")
 	t.Setenv("KYC_ENCRYPTION_KEY", strings.Repeat("ab", 32))
 	t.Setenv("KYC_HMAC_KEY", strings.Repeat("cd", 32))
 	t.Setenv("RESEND_API_KEY", "resend")

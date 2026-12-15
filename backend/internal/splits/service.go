@@ -120,7 +120,7 @@ func NewService(db *pgxpool.Pool, gateway PaymentGateway, notifier *notification
 		gateway:      gateway,
 		notifier:     notifier,
 		logger:       logger,
-		providerName: "paystack",
+		providerName: "monnify",
 		locks:        make(map[string]*sync.Mutex),
 	}
 }

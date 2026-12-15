@@ -125,7 +125,7 @@ export function SalarySettingsPage() {
       await apiFetch('/api/v1/collection-accounts', { method: 'POST', token });
       await queryClient.invalidateQueries({ queryKey: ['collection-account'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      setFeedback({ type: 'success', text: 'Dedicated Paystack virtual collection account created.' });
+      setFeedback({ type: 'success', text: 'Dedicated Monnify virtual collection account created.' });
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PROVIDER_CREDENTIALS_MISSING') {
         setFeedback({ type: 'warning', text: err.message });
@@ -157,7 +157,7 @@ export function SalarySettingsPage() {
       setFeedback({
         type: 'success',
         text: res.verified
-          ? 'Incoming Paystack salary payment verified and recorded in your ledger.'
+          ? 'Incoming Monnify salary payment verified and recorded in your ledger.'
           : res.message || 'Collection account requeried.',
       });
     } catch (err) {
@@ -280,8 +280,8 @@ export function SalarySettingsPage() {
                   TEST
                 </span>
                 {collectionQuery.data?.providerConfigured
-                  ? 'Paystack Test Mode'
-                  : 'Awaiting PAYSTACK_SECRET_KEY'}
+                  ? 'Monnify Sandbox Mode'
+                  : 'Awaiting MONNIFY_API_KEY'}
               </span>
             </div>
 
@@ -336,7 +336,7 @@ export function SalarySettingsPage() {
             ) : (
               <div className="mt-4 space-y-3">
                 <p className="text-sm text-ink-2">
-                  Provision a dedicated NUBAN via Paystack Test Mode (`preferred_bank: test-bank`) as the source account
+                  Provision a dedicated NUBAN via Monnify reserved accounts (sandbox) as the source account
                   for your salary splits.
                 </p>
                 {kycQuery.data && kycQuery.data.status !== 'verified' ? (
@@ -355,7 +355,7 @@ export function SalarySettingsPage() {
                     disabled={dvaLoading}
                     className={btnNavySmCls}
                   >
-                    {dvaLoading ? 'Creating Account...' : 'Create Paystack Collection Account'}
+                    {dvaLoading ? 'Creating Account...' : 'Create Monnify Collection Account'}
                   </button>
                 )}
               </div>
@@ -366,7 +366,7 @@ export function SalarySettingsPage() {
             <form onSubmit={handleVerifyIncomingRef} className="pt-5 border-t border-line space-y-3">
               <h3 className="text-sm font-semibold text-ink">Verify or Requery Sandbox Transfer</h3>
               <p className="text-xs text-ink-3">
-                Enter a Paystack transaction reference to verify directly against Paystack API, or leave blank to
+                Enter a Monnify transaction reference to verify directly against the Monnify API, or leave blank to
                 trigger a DVA requery.
               </p>
               <div className="flex flex-col sm:flex-row gap-2">
@@ -374,7 +374,7 @@ export function SalarySettingsPage() {
                   type="text"
                   value={verifyRef}
                   onChange={(e) => setVerifyRef(e.target.value)}
-                  placeholder="Optional Paystack reference (e.g. T123456789)"
+                  placeholder="Optional Monnify reference (e.g. MNFY|...)"
                   className={`${fieldBaseCls} flex-1 font-mono`}
                 />
                 <button type="submit" disabled={requeryLoading} className={btnPrimarySmCls}>

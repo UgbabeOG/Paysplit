@@ -957,7 +957,7 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 
 	if s.paystackFull == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "Paystack test credentials are required to provision virtual salary accounts",
+			"error": "Monnify sandbox credentials are required to provision virtual salary accounts",
 			"code":  "PROVIDER_CREDENTIALS_MISSING",
 		})
 		return
@@ -970,7 +970,7 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	// Reuse a previously persisted Paystack customer code (e.g. from an
+	// Reuse a previously persisted Monnify account reference (e.g. from an
 	// earlier partial attempt) so retries never create duplicate customers.
 	var existingCustomerCode string
 	_ = s.database.QueryRow(r.Context(), `
@@ -997,7 +997,7 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 			user_id, provider, provider_customer_code, provider_account_id,
 			account_number, account_name, bank_name, bank_slug, currency, status
 		)
-		VALUES ($1, 'paystack', $2, $3, $4, $5, $6, $7, 'NGN', 'active')
+		VALUES ($1, 'monnify', $2, $3, $4, $5, $6, $7, 'NGN', 'active')
 		ON CONFLICT (user_id) DO UPDATE SET
 			provider_customer_code = EXCLUDED.provider_customer_code,
 			provider_account_id = EXCLUDED.provider_account_id,
@@ -1025,7 +1025,7 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"collectionAccount": map[string]any{
 			"id":             id,
-			"provider":       "paystack",
+			"provider":       "monnify",
 			"accountNumber":  dva.AccountNumber,
 			"accountName":    dva.AccountName,
 			"bankName":       dva.BankName,
@@ -1081,11 +1081,11 @@ func (s *Server) requeryCollectionAccount(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if verified.Status != "success" || verified.AmountKobo <= 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Paystack transaction is not settled (status: %s).", verified.Status)})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Provider transaction is not settled (status: %s).", verified.Status)})
 			return
 		}
-		if verified.Channel != "" && verified.Channel != "dedicated_nuban" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Transaction channel is not a dedicated virtual account bank transfer."})
+		if verified.Channel != "" && verified.Channel != "reserved_account" && verified.Channel != "dedicated_nuban" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Transaction channel is not a reserved virtual account bank transfer."})
 			return
 		}
 		if verified.AccountNumber != "" && verified.AccountNumber != acctNum {

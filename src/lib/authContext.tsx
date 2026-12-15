@@ -6,7 +6,8 @@ export interface AuthConfigResponse {
   authMode: 'clerk' | 'local';
   clerkPublishableKey: string | null;
   providers: {
-    paystackConfigured: boolean;
+    paystackConfigured?: boolean;
+    monnifyConfigured?: boolean;
     ninjaConfigured: boolean;
     resendConfigured: boolean;
     databaseMode: 'postgres' | 'pglite';

@@ -407,7 +407,7 @@ export function BeneficiariesPage() {
       {modalOpen && (
         <ModalFrame
           title={editing ? 'Edit Beneficiary' : 'Add Recipient'}
-          subtitle="Verify NUBAN account details automatically via Paystack sandbox"
+          subtitle="Verify NUBAN account details automatically via Monnify sandbox"
           onClose={() => setModalOpen(false)}
         >
           <form

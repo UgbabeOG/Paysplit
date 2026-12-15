@@ -206,8 +206,8 @@ func TestClerkModeRejectsLocalAuthEndpointsAndTokens(t *testing.T) {
 func TestWebhooksAndRateLimiterFailClosed(t *testing.T) {
 	server := New(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 
-	// Paystack webhook without configured client -> 503
-	payReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/payments", strings.NewReader(`{"event":"charge.success"}`))
+	// Monnify webhook without configured client -> 503
+	payReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/monnify", strings.NewReader(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{}}`))
 	payRes := httptest.NewRecorder()
 	server.Handler().ServeHTTP(payRes, payReq)
 	if payRes.Code != http.StatusServiceUnavailable && payRes.Code != http.StatusUnauthorized {
@@ -252,8 +252,8 @@ func TestTypedNilProviderClientsAreNotConfigured(t *testing.T) {
 		t.Fatalf("health = %d %q, want providers reported unconfigured", healthRes.Code, healthRes.Body.String())
 	}
 
-	webhookReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/payments", strings.NewReader(`{"event":"charge.success","data":{"reference":"ref_1"}}`))
-	webhookReq.Header.Set("x-paystack-signature", "bad_sig")
+	webhookReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/monnify", strings.NewReader(`{"eventType":"SUCCESSFUL_TRANSACTION","eventData":{"transactionReference":"ref_1"}}`))
+	webhookReq.Header.Set("monnify-signature", "bad_sig")
 	webhookRes := httptest.NewRecorder()
 	server.Handler().ServeHTTP(webhookRes, webhookReq)
 	if webhookRes.Code != http.StatusServiceUnavailable {

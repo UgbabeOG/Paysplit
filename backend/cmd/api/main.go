@@ -20,8 +20,8 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/httpapi"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
 	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/monnify"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
 	"github.com/UgbabeOG/Paysplit/backend/internal/worker"
 )
@@ -112,13 +112,12 @@ func run() error {
 			return fmt.Errorf("configure Clerk user directory: %w", err)
 		}
 	}
-	var paystackClient *paystack.Client
-	if cfg.PaystackKey != "" {
-		paystackClient, err = paystack.NewClientWithBaseURL(cfg.PaystackKey, cfg.PaystackBaseURL)
+	var monnifyClient *monnify.Client
+	if cfg.MonnifyAPIKey != "" && cfg.MonnifySecretKey != "" && cfg.MonnifyContractCode != "" {
+		monnifyClient, err = monnify.NewClient(cfg.MonnifyAPIKey, cfg.MonnifySecretKey, cfg.MonnifyContractCode, cfg.MonnifyBaseURL)
 		if err != nil {
-			return fmt.Errorf("configure Paystack integration: %w", err)
+			return fmt.Errorf("configure Monnify integration: %w", err)
 		}
-		paystackClient.SetWebhookSecret(cfg.PaystackWebhookSecret)
 	}
 	ninjaClient, missingNinjaConfig, err := newNinjaClient(cfg)
 	if err != nil {
@@ -130,19 +129,19 @@ func run() error {
 
 	notifier := notifications.NewService(pool, cfg.ResendAPIKey, cfg.ResendFromEmail)
 	var gateway splits.PaymentGateway
-	if paystackClient != nil {
-		gateway = paystackClient
+	if monnifyClient != nil {
+		gateway = monnifyClient
 	}
 	splitService := splits.NewService(pool, gateway, notifier, logger)
 
-	serverAPI := httpapi.NewWithAuth(pool, cfg.CORSOrigin, logger, verifier, cfg.ClerkPublishableKey, clerkDirectory, paystackClient)
+	serverAPI := httpapi.NewWithAuth(pool, cfg.CORSOrigin, logger, verifier, cfg.ClerkPublishableKey, clerkDirectory, monnifyClient)
 	serverAPI.ConfigureRuntime(httpapi.RuntimeOptions{
 		SessionSecret:     cfg.SessionSecret,
 		AdminPasscode:     cfg.AdminPasscode,
 		DevAdminBootstrap: cfg.DevAdminBootstrap,
 		AppEnv:            cfg.AppEnv,
 		AppURL:            cfg.AppURL,
-		PaystackClient:    paystackClient,
+		PaymentClient:     monnifyClient,
 		Notifier:          notifier,
 		SplitService:      splitService,
 	})
@@ -234,18 +233,17 @@ func runWorker() error {
 	}
 	defer pool.Close()
 
-	var paystackClient *paystack.Client
-	if cfg.PaystackKey != "" {
-		paystackClient, err = paystack.NewClientWithBaseURL(cfg.PaystackKey, cfg.PaystackBaseURL)
+	var monnifyClient *monnify.Client
+	if cfg.MonnifyAPIKey != "" && cfg.MonnifySecretKey != "" && cfg.MonnifyContractCode != "" {
+		monnifyClient, err = monnify.NewClient(cfg.MonnifyAPIKey, cfg.MonnifySecretKey, cfg.MonnifyContractCode, cfg.MonnifyBaseURL)
 		if err != nil {
-			return fmt.Errorf("configure Paystack integration: %w", err)
+			return fmt.Errorf("configure Monnify integration: %w", err)
 		}
-		paystackClient.SetWebhookSecret(cfg.PaystackWebhookSecret)
 	}
 	notifier := notifications.NewService(pool, cfg.ResendAPIKey, cfg.ResendFromEmail)
 	var gateway splits.PaymentGateway
-	if paystackClient != nil {
-		gateway = paystackClient
+	if monnifyClient != nil {
+		gateway = monnifyClient
 	}
 	splitService := splits.NewService(pool, gateway, notifier, logger)
 	bgWorker := worker.New(pool, splitService, gateway, notifier, logger, cfg.WorkerInterval)
