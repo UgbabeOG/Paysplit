@@ -66,6 +66,16 @@ function isValidUuid(value: string): boolean {
   return UUID_REGEX.test(value);
 }
 
+function formatDbDate(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const d = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 const WALLET_ACCENT_COLORS = ['green', 'coral', 'purple', 'blue'] as const;
 
 function isValidPhoneFormat(phone: string, country: string): boolean {
@@ -675,9 +685,10 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         country: string;
         email_verified: boolean;
         onboarding_completed: boolean;
+        date_of_birth: string | null;
         created_at: string;
       }>(
-        `SELECT id, email, first_name, last_name, phone, country, email_verified, onboarding_completed, created_at
+        `SELECT id, email, first_name, last_name, phone, country, email_verified, onboarding_completed, date_of_birth, created_at
          FROM users WHERE id = $1`,
         [uid],
       );
@@ -695,6 +706,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         country: u.country,
         emailVerified: u.email_verified,
         onboardingCompleted: u.onboarding_completed,
+        dateOfBirth: formatDbDate(u.date_of_birth),
         kycStatus: kycRes.rows[0]?.status ?? 'unverified',
         kycRegion: kycRes.rows[0]?.kyc_region ?? (u.country === 'NG' ? 'NG' : 'INTL'),
         livenessStatus: kycRes.rows[0]?.liveness_status ?? 'not_started',
@@ -707,21 +719,70 @@ export function createPaySplitApp(deps: AppDependencies): Express {
 
   app.put('/api/v1/me', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
-      const schema = z.object({
-        firstName: z.string().trim().min(1).max(80).optional(),
-        lastName: z.string().trim().min(1).max(80).optional(),
-        phone: z.string().trim().max(20).optional(),
-        country: z.string().trim().min(2).max(2).optional(),
-        onboardingCompleted: z.boolean().optional(),
-      });
+      const DATE_OF_BIRTH_AGE_MIN = 13;
+      const DATE_OF_BIRTH_AGE_MAX = 120;
+
+      function validateDateOfBirthValue(value: string): string | null {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          return 'Date of birth must use YYYY-MM-DD';
+        }
+        const [y, m, d] = value.split('-').map(Number);
+        const date = new Date(Date.UTC(y, m - 1, d));
+        if (
+          !Number.isFinite(date.getTime()) ||
+          date.getUTCFullYear() !== y ||
+          date.getUTCMonth() + 1 !== m ||
+          date.getUTCDate() !== d
+        ) {
+          return 'Invalid date of birth';
+        }
+        const today = new Date();
+        today.setUTCHours(0, 0, 0, 0);
+        if (date > today) {
+          return 'Date of birth cannot be in the future';
+        }
+        let age = today.getFullYear() - date.getFullYear();
+        const monthDiff = today.getMonth() - date.getMonth();
+        if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < date.getDate())) {
+          age--;
+        }
+        if (age < DATE_OF_BIRTH_AGE_MIN) {
+          return `You must be at least ${DATE_OF_BIRTH_AGE_MIN} years old`;
+        }
+        if (age > DATE_OF_BIRTH_AGE_MAX) {
+          return 'Date of birth implies an impossible age';
+        }
+        return null;
+      }
+
+      const schema = z
+        .object({
+          firstName: z.string().trim().min(1).max(80).optional(),
+          lastName: z.string().trim().min(1).max(80).optional(),
+          phone: z.string().trim().max(20).optional(),
+          country: z.string().trim().min(2).max(2).optional(),
+          onboardingCompleted: z.boolean().optional(),
+          dateOfBirth: z.string().optional(),
+        })
+        .superRefine((data, ctx) => {
+          if (data.dateOfBirth === undefined || data.dateOfBirth === '') return;
+          const err = validateDateOfBirthValue(data.dateOfBirth);
+          if (err) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, message: err, path: ['dateOfBirth'] });
+          }
+        });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ error: 'Invalid profile fields', details: parsed.error.issues });
       }
       const uid = req.authUser!.id;
       const d = parsed.data;
-      const curUserRes = await db.query<{ country: string; email_verified: boolean }>(
-        `SELECT country, email_verified FROM users WHERE id = $1`,
+      const curUserRes = await db.query<{
+        country: string;
+        email_verified: boolean;
+        date_of_birth: string | null;
+      }>(
+        `SELECT country, email_verified, date_of_birth FROM users WHERE id = $1`,
         [uid],
       );
       const effectiveCountry = (d.country || curUserRes.rows[0]?.country || 'NG').toUpperCase();
@@ -734,6 +795,40 @@ export function createPaySplitApp(deps: AppDependencies): Express {
           code: 'EMAIL_NOT_VERIFIED',
         });
       }
+      const currentDob = curUserRes.rows[0]?.date_of_birth ?? null;
+      const nextDob = d.dateOfBirth === undefined ? currentDob : d.dateOfBirth;
+
+      const setClauses = [
+        'first_name = COALESCE($1, first_name)',
+        'last_name = COALESCE($2, last_name)',
+        'phone = COALESCE($3, phone)',
+        'country = COALESCE($4, country)',
+        'onboarding_completed = COALESCE($5, onboarding_completed)',
+      ];
+      const params: unknown[] = [
+        d.firstName ?? null,
+        d.lastName ?? null,
+        d.phone ?? null,
+        d.country ? d.country.toUpperCase() : null,
+        d.onboardingCompleted ?? null,
+      ];
+      let paramIndex = 6;
+      if (d.dateOfBirth !== undefined) {
+        if (d.dateOfBirth === '') {
+          setClauses.push('date_of_birth = NULL');
+        } else {
+          setClauses.push(`date_of_birth = $${paramIndex}::date`);
+          params.push(d.dateOfBirth);
+          paramIndex++;
+        }
+      }
+      params.push(uid);
+      const uidParamIndex = params.length;
+      const sql = `UPDATE users
+         SET ${setClauses.join(',\n             ')},
+             updated_at = NOW()
+         WHERE id = $${uidParamIndex}
+         RETURNING id, email, first_name, last_name, phone, country, email_verified, onboarding_completed, date_of_birth`;
       const updated = await db.query<{
         id: string;
         email: string;
@@ -743,26 +838,16 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         country: string;
         email_verified: boolean;
         onboarding_completed: boolean;
-      }>(
-        `UPDATE users
-         SET first_name = COALESCE($1, first_name),
-             last_name = COALESCE($2, last_name),
-             phone = COALESCE($3, phone),
-             country = COALESCE($4, country),
-             onboarding_completed = COALESCE($5, onboarding_completed),
-             updated_at = NOW()
-         WHERE id = $6
-         RETURNING id, email, first_name, last_name, phone, country, email_verified, onboarding_completed`,
-        [
-          d.firstName ?? null,
-          d.lastName ?? null,
-          d.phone ?? null,
-          d.country ? d.country.toUpperCase() : null,
-          d.onboardingCompleted ?? null,
-          uid,
-        ],
-      );
+        date_of_birth: string | null;
+      }>(sql, params);
       const u = updated.rows[0];
+      if (nextDob !== currentDob) {
+        await db.query(
+          `INSERT INTO audit_logs (user_id, actor_type, actor_email, ip_address, action, resource_type, resource_id)
+           VALUES ($1, 'user', $2, $3, 'date_of_birth_updated', 'user', $4)`,
+          [uid, req.authUser!.email, getClientIp(req), uid],
+        );
+      }
       res.json({
         id: u.id,
         email: u.email,
@@ -772,6 +857,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         country: u.country,
         emailVerified: u.email_verified,
         onboardingCompleted: u.onboarding_completed,
+        dateOfBirth: formatDbDate(u.date_of_birth),
       });
     } catch (err) {
       next(err);
