@@ -12,7 +12,9 @@ For local Go API development, copy `.env.example` to `.env` and set the Ninja Se
 
 ## Paystack
 
-Legacy code supports a test-mode adapter and verifies webhook signatures over raw request bodies. A test key is enforced in production configuration. The existing transfer source is the provider's general `balance`, which must not be interpreted as segregated user funds. Paystack documentation pages could not be retrieved for independent verification in this audit (403). Do not enable live transfers until the funding, settlement, recipient, transfer-status, and reconciliation model is confirmed against official current documentation and tested with the provider.
+The Go API accepts only `sk_test_` credentials. Provisioning a salary collection account creates or reuses a Paystack customer and assigns a `test-bank` dedicated virtual account by default. Incoming `charge.success` webhooks are authenticated with an HMAC-SHA512 signature over the raw request body, then the transaction is verified through Paystack and matched to the user's active NGN collection account before recording a salary cycle. Direct transaction-reference verification follows the same NGN and account-matching checks. Webhook event IDs and provider references are persisted with unique constraints to make retries idempotent.
+
+The existing transfer source is the provider's general `balance`, which must not be interpreted as segregated user funds. Do not enable live transfers until the funding, settlement, recipient, transfer-status, and reconciliation model is confirmed against official current documentation and tested with the provider. Production end-to-end verification requires an authenticated, email-verified, KYC-approved test user; never bypass these gates or fabricate a successful payment.
 
 No incoming payment or payout should be fabricated when credentials/capability are unavailable. A verified payment should be durably held if KYC is incomplete.
 

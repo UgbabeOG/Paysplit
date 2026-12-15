@@ -5,9 +5,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha512"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -69,12 +71,16 @@ func TestClientFailsClosedOnProviderErrorsAndInvalidCredentials(t *testing.T) {
 func TestWebhookSignatureUsesRawBodyAndSHA512(t *testing.T) {
 	client := testClient(&httptest.Server{})
 	raw := []byte(`{"event":"charge.success","data":{"reference":"ref_123"}}`)
-	macSecret := "sk_test_example"
+	macSecret := "webhook-secret"
+	client.SetWebhookSecret(macSecret)
 	mac := hmac.New(sha512.New, []byte(macSecret))
 	_, _ = mac.Write(raw)
 	signature := hex.EncodeToString(mac.Sum(nil))
 	if !client.VerifyWebhookSignature(raw, signature) {
 		t.Fatal("raw Paystack webhook signature was rejected")
+	}
+	if !client.VerifyWebhookSignature(raw, "v1="+signature) {
+		t.Fatal("versioned Paystack webhook signature was rejected")
 	}
 	if client.VerifyWebhookSignature(append(raw, ' '), signature) {
 		t.Fatal("modified webhook body was accepted")
@@ -108,14 +114,26 @@ func TestCreateDedicatedAccountAndFallback(t *testing.T) {
 		switch r.URL.Path {
 		case "/dedicated_account/assign":
 			assignCalls++
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode assign request: %v", err)
+			} else if payload["preferred_bank"] != "test-bank" {
+				t.Errorf("preferred_bank = %v, want test-bank", payload["preferred_bank"])
+			}
 			if assignCalls == 1 {
-				_, _ = w.Write([]byte(`{"status":true,"data":{"customer":{"customer_code":"CUS_1"},"dedicated_account":{"id":101,"account_number":"9900112233","account_name":"ADA OKAFOR","bank":{"name":"Wema Bank","slug":"wema-bank"}}}}`))
+				_, _ = w.Write([]byte(`{"status":true,"data":{"customer":{"customer_code":"CUS_1"},"dedicated_account":{"id":101,"account_number":"9900112233","account_name":"ADA OKAFOR","bank":{"name":"Test Bank","slug":"test-bank"}}}}`))
 				return
 			}
 			http.Error(w, `{"status":false,"message":"assign unavailable"}`, http.StatusBadRequest)
 		case "/customer":
 			_, _ = w.Write([]byte(`{"status":true,"data":{"customer_code":"CUS_FALLBACK"}}`))
 		case "/dedicated_account":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode dedicated account request: %v", err)
+			} else if payload["preferred_bank"] != "test-bank" {
+				t.Errorf("preferred_bank = %v, want test-bank", payload["preferred_bank"])
+			}
 			_, _ = w.Write([]byte(`{"status":true,"data":{"id":"202","account_number":"8800112233","account_name":"ADA FALLBACK","bank":{"name":"Titan Paystack","slug":"titan-paystack"}}}`))
 		default:
 			http.NotFound(w, r)
@@ -130,7 +148,7 @@ func TestCreateDedicatedAccountAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.AccountNumber != "9900112233" || res.ProviderCustomerID != "CUS_1" || res.BankCode != "wema-bank" {
+	if res.AccountNumber != "9900112233" || res.ProviderCustomerID != "CUS_1" || res.BankCode != "test-bank" {
 		t.Fatalf("unexpected direct DVA result: %+v", res)
 	}
 
@@ -169,6 +187,74 @@ func TestCreateTransferRecipientAndVerifyIncomingPayment(t *testing.T) {
 	verified, err := client.VerifyIncomingPayment(context.Background(), "ref_salary_1")
 	if err != nil || verified.AmountKobo != 60000000 || verified.AccountNumber != "9900112233" || verified.Channel != "dedicated_nuban" {
 		t.Fatalf("VerifyIncomingPayment() = %+v, err=%v", verified, err)
+	}
+}
+
+func TestCreateDedicatedAccountReusesCustomerFromIncompleteAssignment(t *testing.T) {
+	var customerCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dedicated_account/assign":
+			_, _ = w.Write([]byte(`{"status":true,"data":{"customer":{"customer_code":"CUS_ASYNC"},"dedicated_account":{"id":303}}}`))
+		case "/customer":
+			customerCalls.Add(1)
+			http.Error(w, "unexpected duplicate customer creation", http.StatusBadRequest)
+		case "/dedicated_account":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode dedicated account request: %v", err)
+			}
+			if payload["customer"] != "CUS_ASYNC" || payload["preferred_bank"] != "test-bank" {
+				t.Errorf("dedicated account request = %v, want existing customer and test-bank", payload)
+			}
+			_, _ = w.Write([]byte(`{"status":true,"data":{"id":404,"account_number":"7700112233","account_name":"ADA ASYNC","bank":{"name":"Test Bank","slug":"test-bank"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	result, err := testClient(server).CreateDedicatedAccount(context.Background(), DedicatedAccountInput{
+		Email: "ada-async@example.com", FirstName: "Ada", LastName: "Async",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customerCalls.Load() != 0 || result.ProviderCustomerID != "CUS_ASYNC" || result.AccountNumber != "7700112233" {
+		t.Fatalf("unexpected async assignment result: %+v; customer endpoint calls=%d", result, customerCalls.Load())
+	}
+}
+
+func TestVerifyIncomingPaymentRejectsMissingOrForeignCurrency(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		currency string
+	}{
+		{name: "missing currency"},
+		{name: "foreign currency", currency: "USD"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				payload, err := json.Marshal(map[string]any{
+					"status": true,
+					"data": map[string]any{
+						"status": "success", "reference": "ref_salary_1", "amount": 60000000,
+						"currency": test.currency, "channel": "dedicated_nuban",
+						"authorization": map[string]string{"receiver_bank_account_number": "9900112233"},
+					},
+				})
+				if err != nil {
+					t.Errorf("marshal provider response: %v", err)
+					return
+				}
+				_, _ = w.Write(payload)
+			}))
+			defer server.Close()
+
+			if _, err := testClient(server).VerifyIncomingPayment(context.Background(), "ref_salary_1"); err == nil {
+				t.Fatal("VerifyIncomingPayment accepted a transaction without NGN currency")
+			}
+		})
 	}
 }
 

@@ -18,6 +18,7 @@ import {
 import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { apiFetch } from '../lib/api.ts';
 import { ThemeToggle } from './ThemeToggle.tsx';
+import { Footer } from './Footer.tsx';
 import { btnPrimarySmCls, btnSecondarySmCls, fieldBaseCls } from './ui.ts';
 
 const PRIMARY_NAV = [
@@ -86,7 +87,7 @@ export function AppShell({
   hideHeaderBar?: boolean;
   children: React.ReactNode;
 }) {
-  const { user, logout, getAccessToken, isAuthenticated } = usePaySplitAuth();
+  const { user, logout, getAccessToken, isAuthenticated, profileError } = usePaySplitAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -533,6 +534,12 @@ export function AppShell({
         )}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 pb-10">{children}</div>
       </main>
+      {profileError && (
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 pb-4 text-sm text-warning-text" role="status">
+          Profile sync issue: {profileError}
+        </div>
+      )}
+      <Footer />
     </div>
   );
 }

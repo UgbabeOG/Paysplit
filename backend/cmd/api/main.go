@@ -114,7 +114,7 @@ func run() error {
 	}
 	var paystackClient *paystack.Client
 	if cfg.PaystackKey != "" {
-		paystackClient, err = paystack.NewClient(cfg.PaystackKey)
+		paystackClient, err = paystack.NewClientWithBaseURL(cfg.PaystackKey, cfg.PaystackBaseURL)
 		if err != nil {
 			return fmt.Errorf("configure Paystack integration: %w", err)
 		}
@@ -236,7 +236,7 @@ func runWorker() error {
 
 	var paystackClient *paystack.Client
 	if cfg.PaystackKey != "" {
-		paystackClient, err = paystack.NewClient(cfg.PaystackKey)
+		paystackClient, err = paystack.NewClientWithBaseURL(cfg.PaystackKey, cfg.PaystackBaseURL)
 		if err != nil {
 			return fmt.Errorf("configure Paystack integration: %w", err)
 		}

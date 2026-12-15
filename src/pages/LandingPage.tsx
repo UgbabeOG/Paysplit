@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, ShieldCheck, Landmark, Split, BookOpenCheck } from 'lucide-react';
 import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { ThemeToggle } from '../components/ThemeToggle.tsx';
+import { Footer } from '../components/Footer.tsx';
 import { btnPrimarySmCls } from '../components/ui.ts';
 
 export function LandingPage() {
@@ -107,12 +108,12 @@ export function LandingPage() {
                 <div className="relative rounded-2xl overflow-hidden border border-white/15 bg-[#0f2b3e]/80 shadow-2xl p-6 space-y-5">
                   <div className="flex items-center justify-between border-b border-white/10 pb-4">
                     <div>
-                      <div className="text-xs text-white/60">Dedicated Collection NUBAN</div>
-                      <div className="mt-1 font-mono text-lg font-bold tracking-wider text-white tabular-nums">
-                        9918472610 · Wema / Paystack
+                      <div className="text-xs text-white/60">Collection Account</div>
+                      <div className="mt-1 text-lg font-bold text-white">
+                        Details appear after provider confirmation
                       </div>
                     </div>
-                    <span className="text-xs font-semibold text-brand-300">Auto-Split Active</span>
+                    <span className="text-xs font-semibold text-brand-300">Illustrative Preview</span>
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div className="rounded-xl bg-white/5 border border-white/10 p-4">
@@ -255,16 +256,7 @@ export function LandingPage() {
         </section>
       </main>
 
-      <footer className="bg-app border-t border-line py-8">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-ink-3">
-          <span>PaySplit · Automated Salary Allocation Platform (Sandbox Environment)</span>
-          <nav className="flex items-center gap-6" aria-label="Footer">
-            <Link to="/login" className="hover:text-brand-text">Sign In</Link>
-            <Link to="/register" className="hover:text-brand-text">Register</Link>
-            <Link to="/admin" className="hover:text-brand-text">Admin Portal</Link>
-          </nav>
-        </div>
-      </footer>
+      <Footer />
     </div>
   );
 }

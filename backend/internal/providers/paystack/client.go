@@ -73,6 +73,17 @@ type DedicatedAccountInput struct {
 	LastName      string
 	Phone         string
 	PreferredBank string
+	// CustomerCode, when set, reuses an existing Paystack customer instead of
+	// creating a new one. Callers persist the returned ProviderCustomerID so
+	// retries never create duplicate Paystack customers.
+	CustomerCode string
+}
+
+type CustomerInput struct {
+	Email     string
+	FirstName string
+	LastName  string
+	Phone     string
 }
 
 type DedicatedAccountResult struct {
@@ -112,17 +123,25 @@ type TransferResult struct {
 }
 
 func NewClient(secretKey string) (*Client, error) {
+	return NewClientWithBaseURL(secretKey, "https://api.paystack.co")
+}
+
+func NewClientWithBaseURL(secretKey, baseURL string) (*Client, error) {
 	secretKey = strings.TrimSpace(secretKey)
 	if secretKey == "" {
 		return nil, ErrNotConfigured
 	}
 	if !strings.HasPrefix(secretKey, "sk_test_") {
-		return nil, errors.New("Paystack integration only permits test-mode credentials")
+		return nil, errors.New("Paystack integration only permits test-mode credentials (sk_test_) until live transfers are certified")
+	}
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = "https://api.paystack.co"
 	}
 	return &Client{
 		secretKey:     secretKey,
 		webhookSecret: secretKey,
-		baseURL:       "https://api.paystack.co",
+		baseURL:       baseURL,
 		client:        &http.Client{Timeout: 20 * time.Second},
 	}, nil
 }
@@ -206,14 +225,44 @@ func (c *Client) ResolveBankAccount(ctx context.Context, accountNumber, bankCode
 	return ResolvedAccount{AccountNumber: account.AccountNumber, AccountName: account.AccountName, BankCode: bankCode}, nil
 }
 
+func (c *Client) CreateCustomer(ctx context.Context, input CustomerInput) (string, error) {
+	phone := strings.TrimSpace(input.Phone)
+	if phone == "" {
+		phone = "+2348000000000"
+	}
+	var customer struct {
+		CustomerCode string `json:"customer_code"`
+	}
+	if err := c.post(ctx, "/customer", map[string]any{
+		"email":      input.Email,
+		"first_name": fallbackStr(input.FirstName, "PaySplit"),
+		"last_name":  fallbackStr(input.LastName, "User"),
+		"phone":      phone,
+	}, &customer); err != nil {
+		return "", err
+	}
+	code := strings.TrimSpace(customer.CustomerCode)
+	if code == "" {
+		return "", &APIError{Message: "Paystack did not return a customer code", StatusCode: http.StatusBadGateway, Code: "CUSTOMER_CODE_MISSING"}
+	}
+	return code, nil
+}
+
 func (c *Client) CreateDedicatedAccount(ctx context.Context, input DedicatedAccountInput) (DedicatedAccountResult, error) {
 	preferred := strings.TrimSpace(input.PreferredBank)
 	if preferred == "" {
-		preferred = "wema-bank"
+		preferred = "test-bank"
 	}
 	phone := strings.TrimSpace(input.Phone)
 	if phone == "" {
 		phone = "+2348000000000"
+	}
+
+	// Fast path: the caller already has a persisted Paystack customer code for
+	// this user (e.g. from an earlier partial attempt). Reuse it so retries
+	// never create duplicate Paystack customers, and create the DVA directly.
+	if existing := strings.TrimSpace(input.CustomerCode); existing != "" {
+		return c.createDVAForCustomer(ctx, existing, preferred, input)
 	}
 
 	var assignData struct {
@@ -247,28 +296,38 @@ func (c *Client) CreateDedicatedAccount(ctx context.Context, input DedicatedAcco
 			ProviderAccountID:  stringifyID(assignData.DedicatedAccount.ID),
 			AccountNumber:      strings.TrimSpace(assignData.DedicatedAccount.AccountNumber),
 			AccountName:        fallbackStr(assignData.DedicatedAccount.AccountName, strings.TrimSpace(input.FirstName+" "+input.LastName)),
-			BankName:           fallbackStr(assignData.DedicatedAccount.Bank.Name, "Wema Bank"),
-			BankCode:           fallbackStr(assignData.DedicatedAccount.Bank.Slug, "035"),
+			BankName:           fallbackStr(assignData.DedicatedAccount.Bank.Name, "Test Bank"),
+			BankCode:           fallbackStr(assignData.DedicatedAccount.Bank.Slug, preferred),
 			AssignmentStatus:   "active",
 		}, nil
 	}
 
-	// Fallback: create customer then dedicated account directly
-	var customer struct {
-		CustomerCode string `json:"customer_code"`
-	}
-	if err := c.post(ctx, "/customer", map[string]any{
-		"email":      input.Email,
-		"first_name": fallbackStr(input.FirstName, "PaySplit"),
-		"last_name":  fallbackStr(input.LastName, "User"),
-		"phone":      phone,
-	}, &customer); err != nil {
-		if assignErr != nil {
-			return DedicatedAccountResult{}, assignErr
+	// The /assign endpoint is asynchronous per Paystack docs ("Assign dedicated
+	// account in progress"); account details arrive via the
+	// dedicatedaccount.assign.success webhook. When no synchronous account was
+	// returned, reuse any customer code the assign call created, or create the
+	// customer explicitly, then provision the DVA synchronously.
+	customerCode := strings.TrimSpace(assignData.Customer.CustomerCode)
+	if customerCode == "" {
+		code, err := c.CreateCustomer(ctx, CustomerInput{
+			Email:     input.Email,
+			FirstName: input.FirstName,
+			LastName:  input.LastName,
+			Phone:     phone,
+		})
+		if err != nil {
+			if assignErr != nil {
+				return DedicatedAccountResult{}, assignErr
+			}
+			return DedicatedAccountResult{}, err
 		}
-		return DedicatedAccountResult{}, err
+		customerCode = code
 	}
 
+	return c.createDVAForCustomer(ctx, customerCode, preferred, input)
+}
+
+func (c *Client) createDVAForCustomer(ctx context.Context, customerCode, preferredBank string, input DedicatedAccountInput) (DedicatedAccountResult, error) {
 	var dva struct {
 		ID            any    `json:"id"`
 		AccountNumber string `json:"account_number"`
@@ -279,8 +338,8 @@ func (c *Client) CreateDedicatedAccount(ctx context.Context, input DedicatedAcco
 		} `json:"bank"`
 	}
 	if err := c.post(ctx, "/dedicated_account", map[string]any{
-		"customer":       customer.CustomerCode,
-		"preferred_bank": preferred,
+		"customer":       customerCode,
+		"preferred_bank": preferredBank,
 	}, &dva); err != nil {
 		return DedicatedAccountResult{}, err
 	}
@@ -288,12 +347,12 @@ func (c *Client) CreateDedicatedAccount(ctx context.Context, input DedicatedAcco
 		return DedicatedAccountResult{}, &APIError{Message: "Paystack dedicated virtual account assignment is pending", StatusCode: http.StatusBadGateway, Code: "DVA_PENDING"}
 	}
 	return DedicatedAccountResult{
-		ProviderCustomerID: customer.CustomerCode,
+		ProviderCustomerID: customerCode,
 		ProviderAccountID:  stringifyID(dva.ID),
 		AccountNumber:      strings.TrimSpace(dva.AccountNumber),
 		AccountName:        fallbackStr(dva.AccountName, strings.TrimSpace(input.FirstName+" "+input.LastName)),
-		BankName:           fallbackStr(dva.Bank.Name, "Wema Bank"),
-		BankCode:           fallbackStr(dva.Bank.Slug, "035"),
+		BankName:           fallbackStr(dva.Bank.Name, "Test Bank"),
+		BankCode:           fallbackStr(dva.Bank.Slug, preferredBank),
 		AssignmentStatus:   "active",
 	}, nil
 }
@@ -304,7 +363,7 @@ func (c *Client) RequeryDedicatedAccount(ctx context.Context, accountNumber, pro
 	if strings.TrimSpace(providerSlug) != "" {
 		query.Set("provider_slug", providerSlug)
 	} else {
-		query.Set("provider_slug", "wema-bank")
+		query.Set("provider_slug", "test-bank")
 	}
 	if strings.TrimSpace(date) != "" {
 		query.Set("date", date)
@@ -340,7 +399,8 @@ func (c *Client) VerifyIncomingPayment(ctx context.Context, reference string) (V
 		tx.Authorization.ReceiverBankAccountNumber,
 		fallbackStr(tx.Metadata.ReceiverAccountNumber, tx.Authorization.AccountNumber),
 	)
-	if tx.Status != "success" || tx.Reference != reference || tx.Amount <= 0 || accountNumber == "" {
+	if tx.Status != "success" || tx.Reference != reference || tx.Amount <= 0 ||
+		!strings.EqualFold(strings.TrimSpace(tx.Currency), "NGN") || accountNumber == "" {
 		return VerifiedIncomingPayment{}, errors.New("Paystack transaction verification did not provide a successful incoming payment")
 	}
 	senderName := fallbackStr(tx.Authorization.SenderName, fallbackStr(tx.Metadata.CustomerName, "Employer / Payer"))
@@ -349,7 +409,7 @@ func (c *Client) VerifyIncomingPayment(ctx context.Context, reference string) (V
 		Reference:     tx.Reference,
 		Status:        tx.Status,
 		AmountKobo:    tx.Amount,
-		Currency:      fallbackStr(tx.Currency, "NGN"),
+		Currency:      "NGN",
 		Channel:       strings.TrimSpace(tx.Channel),
 		AccountNumber: strings.TrimSpace(accountNumber),
 		SenderName:    senderName,

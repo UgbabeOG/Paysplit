@@ -20,6 +20,7 @@ export interface SessionUser {
   lastName: string;
   phone?: string;
   country?: string;
+  dateOfBirth?: string;
   emailVerified?: boolean;
 }
 
@@ -28,6 +29,7 @@ interface AuthContextValue {
   isLoading: boolean;
   isAuthenticated: boolean;
   user: SessionUser | null;
+  profileError: string | null;
   getAccessToken: () => Promise<string | null>;
   setSessionToken: (token: string) => void;
   updateSessionUser: (patch: Partial<SessionUser>) => void;
@@ -55,22 +57,70 @@ function ClerkAuthBridge({
 }) {
   const { isLoaded, isSignedIn, getToken, signOut } = useClerkAuth();
   const { user: clerkUser } = useClerkUser();
+  const [profileUser, setProfileUser] = useState<SessionUser | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (!isLoaded || (isSignedIn && !clerkUser)) return;
+    if (!isSignedIn || !clerkUser) {
+      setProfileUser(null);
+      setProfileError(null);
+      setProfileLoaded(true);
+      return;
+    }
+
+    setProfileLoaded(false);
+    setProfileError(null);
+    void getToken()
+      .then((token) => {
+        if (!token) throw new Error('Unable to retrieve an authentication token for profile sync.');
+        return apiFetch<SessionUser>('/api/v1/me', { token });
+      })
+      .then((profile) => {
+        if (active) setProfileUser(profile);
+      })
+      .catch((err) => {
+        if (active) {
+          setProfileUser(null);
+          setProfileError(err instanceof Error ? err.message : 'Unable to load your saved profile.');
+        }
+      })
+      .finally(() => {
+        if (active) setProfileLoaded(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isLoaded, isSignedIn, clerkUser?.id, getToken]);
 
   const value: AuthContextValue = {
     config,
-    isLoading: !isLoaded,
+    isLoading: !isLoaded || (Boolean(isSignedIn) && !profileLoaded),
     isAuthenticated: Boolean(isSignedIn),
-    user: clerkUser
+    user: profileUser ?? (clerkUser
       ? {
           id: clerkUser.id,
           email: clerkUser.primaryEmailAddress?.emailAddress ?? '',
           firstName: clerkUser.firstName ?? '',
           lastName: clerkUser.lastName ?? '',
         }
-      : null,
+      : null),
+    profileError,
     getAccessToken: async () => (await getToken()) ?? null,
     setSessionToken: () => undefined,
-    updateSessionUser: () => undefined,
+    updateSessionUser: (patch) => {
+      setProfileUser((current) => ({
+        id: current?.id ?? clerkUser?.id ?? '',
+        email: current?.email ?? clerkUser?.primaryEmailAddress?.emailAddress ?? '',
+        firstName: current?.firstName ?? clerkUser?.firstName ?? '',
+        lastName: current?.lastName ?? clerkUser?.lastName ?? '',
+        ...current,
+        ...patch,
+      }));
+    },
     loginLocal: async () => {
       throw new Error('Use Clerk sign-in component');
     },
@@ -79,6 +129,7 @@ function ClerkAuthBridge({
     },
     logout: async () => {
       await signOut();
+      setProfileUser(null);
     },
   };
 
@@ -150,6 +201,7 @@ function LocalAuthBridge({
         isLoading: false,
         isAuthenticated: Boolean(token && user),
         user,
+        profileError: null,
         getAccessToken,
         setSessionToken,
         updateSessionUser,

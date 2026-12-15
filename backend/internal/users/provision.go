@@ -27,6 +27,10 @@ func ProvisionClerkUser(ctx context.Context, database *pgxpool.Pool, clerkUser a
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	var userID string
+	// The PaySplit database profile is authoritative for editable fields
+	// (first/last name, phone). Clerk values are only used to populate those
+	// fields when they are still empty, so a name the user corrected in their
+	// PaySplit profile or KYC form is never overwritten by the auth provider.
 	err = tx.QueryRow(ctx, `
 		INSERT INTO users (
 			auth_provider, auth_provider_id, email, first_name, last_name, phone, email_verified
@@ -34,9 +38,9 @@ func ProvisionClerkUser(ctx context.Context, database *pgxpool.Pool, clerkUser a
 		VALUES ('clerk', $1, $2, $3, $4, $5, $6)
 		ON CONFLICT (auth_provider_id) DO UPDATE SET
 			email = EXCLUDED.email,
-			first_name = EXCLUDED.first_name,
-			last_name = EXCLUDED.last_name,
-			phone = EXCLUDED.phone,
+			first_name = CASE WHEN users.first_name = '' THEN EXCLUDED.first_name ELSE users.first_name END,
+			last_name = CASE WHEN users.last_name = '' THEN EXCLUDED.last_name ELSE users.last_name END,
+			phone = CASE WHEN users.phone = '' THEN EXCLUDED.phone ELSE users.phone END,
 			email_verified = EXCLUDED.email_verified,
 			updated_at = NOW()
 		WHERE users.auth_provider = 'clerk'

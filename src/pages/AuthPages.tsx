@@ -16,6 +16,7 @@ import { usePaySplitAuth } from '../lib/authContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { nairaStringToKobo } from '../lib/format.ts';
 import { ThemeToggle } from '../components/ThemeToggle.tsx';
+import { Footer } from '../components/Footer.tsx';
 import {
   ArrowRight,
   Check,
@@ -81,12 +82,7 @@ function AuthShell({ children, wide = false }: { children: React.ReactNode; wide
         </div>
       </main>
 
-      <footer className="h-14 shrink-0 border-t border-line bg-surface">
-        <div className="mx-auto h-full max-w-7xl px-4 sm:px-6 flex items-center justify-between text-xs text-ink-3">
-          <span>PaySplit 2026</span>
-          <span>Terms of Use · Privacy Policy</span>
-        </div>
-      </footer>
+      <Footer />
     </div>
   );
 }
@@ -103,13 +99,9 @@ export function LoginPage() {
 
   if (config?.authMode === 'clerk') {
     return (
-      <div className="min-h-screen bg-app text-ink flex flex-col items-center justify-center p-6">
-        <div className="mb-6 flex items-center gap-4">
-          <AuthBrandLink />
-          <ThemeToggle compact />
-        </div>
+      <AuthShell>
         <SignIn routing="path" path="/login" fallbackRedirectUrl="/dashboard" />
-      </div>
+      </AuthShell>
     );
   }
 
@@ -218,13 +210,9 @@ export function RegisterPage() {
 
   if (config?.authMode === 'clerk') {
     return (
-      <div className="min-h-screen bg-app text-ink flex flex-col items-center justify-center p-6">
-        <div className="mb-6 flex items-center gap-4">
-          <AuthBrandLink />
-          <ThemeToggle compact />
-        </div>
+      <AuthShell wide>
         <SignUp routing="path" path="/register" fallbackRedirectUrl="/onboarding" />
-      </div>
+      </AuthShell>
     );
   }
 

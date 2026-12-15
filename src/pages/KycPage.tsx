@@ -35,6 +35,7 @@ interface KycStatusResponse {
   documentType: string;
   documentMasked: string;
   dob: string;
+  dobVerificationStatus?: 'not_returned' | 'verified' | 'mismatch';
   livenessStatus: string;
   livenessConfidence: number | null;
   provider: string;
@@ -42,6 +43,22 @@ interface KycStatusResponse {
   rejectionReason: string;
   verifiedAt: string | null;
   ninjaConfigured: boolean;
+}
+
+interface ProfileResponse {
+  firstName: string;
+  lastName: string;
+  phone: string;
+  country: string;
+  dateOfBirth: string;
+}
+
+function isValidDateOfBirth(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value &&
+    value <= new Date().toISOString().slice(0, 10);
 }
 
 const COUNTRY_OPTIONS = [
@@ -62,6 +79,8 @@ export function KycPage() {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [country, setCountry] = useState(user?.country || 'NG');
   const [phone, setPhone] = useState(user?.phone || '');
+  const [firstName, setFirstName] = useState(user?.firstName || '');
+  const [lastName, setLastName] = useState(user?.lastName || '');
   const [kycRegion, setKycRegion] = useState<'NG' | 'INTL'>((user?.country || 'NG') === 'NG' ? 'NG' : 'INTL');
   const [documentType, setDocumentType] = useState<'passport' | 'national_id' | 'drivers_license'>('passport');
   const [documentNumber, setDocumentNumber] = useState('');
@@ -90,16 +109,34 @@ export function KycPage() {
     },
   });
 
+  const profileQuery = useQuery({
+    queryKey: ['me'],
+    queryFn: async () => {
+      const token = await getAccessToken();
+      return apiFetch<ProfileResponse>('/api/v1/me', { token });
+    },
+  });
+
+  useEffect(() => {
+    if (profileQuery.data) {
+      setFirstName(profileQuery.data.firstName || '');
+      setLastName(profileQuery.data.lastName || '');
+      setCountry(profileQuery.data.country || 'NG');
+      setPhone(profileQuery.data.phone || '');
+      setDob(profileQuery.data.dateOfBirth || '');
+      setKycRegion((profileQuery.data.country || 'NG') === 'NG' ? 'NG' : 'INTL');
+    }
+  }, [profileQuery.data]);
+
   useEffect(() => {
     if (data) {
-      if (data.country) setCountry(data.country);
       setKycRegion(data.kycRegion === 'INTL' ? 'INTL' : 'NG');
-      if (data.dob) setDob(data.dob);
+      if (!profileQuery.data?.dateOfBirth && data.dob) setDob(data.dob);
       if (data.status === 'verified') {
         setStep(3);
       }
     }
-  }, [data]);
+  }, [data, profileQuery.data?.dateOfBirth]);
 
   useEffect(() => {
     return () => {
@@ -153,18 +190,33 @@ export function KycPage() {
   const handleSaveProfileStep = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    if (!firstName.trim() || !lastName.trim()) {
+      setFeedback({ type: 'error', text: 'Enter your first and last name as shown on your identity document.' });
+      return;
+    }
+    if (!isValidDateOfBirth(dob)) {
+      setFeedback({ type: 'error', text: 'Enter a valid date of birth that is not in the future.' });
+      return;
+    }
     if (!phone.trim() || phone.trim().length < 7) {
       setFeedback({ type: 'error', text: 'Enter a valid mobile phone number for verification alerts.' });
       return;
     }
     try {
       const token = await getAccessToken();
-      await apiFetch('/api/v1/me', {
+      const profile = await apiFetch<ProfileResponse & { email: string; id: string }>('/api/v1/me', {
         method: 'PUT',
         token,
-        body: { country, phone: phone.trim() },
+        body: {
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          country,
+          phone: phone.trim(),
+          dateOfBirth: dob,
+        },
       });
-      updateSessionUser({ country, phone: phone.trim() });
+      updateSessionUser(profile);
+      await queryClient.invalidateQueries({ queryKey: ['me'] });
       setKycRegion(country === 'NG' ? 'NG' : 'INTL');
       setStep(2);
     } catch (err) {
@@ -179,8 +231,8 @@ export function KycPage() {
       setFeedback({ type: 'error', text: 'Enter a valid government ID or passport number.' });
       return;
     }
-    if (kycRegion === 'INTL' && !dob) {
-      setFeedback({ type: 'error', text: 'Date of birth is required.' });
+    if (!isValidDateOfBirth(dob)) {
+      setFeedback({ type: 'error', text: 'Enter a valid date of birth that is not in the future.' });
       return;
     }
     setStep(3);
@@ -206,6 +258,7 @@ export function KycPage() {
               kycRegion: 'NG',
               ngIdType: 'nin',
               nin: nin.trim(),
+              dob,
             }
           : {
               kycRegion: 'INTL',
@@ -448,7 +501,50 @@ export function KycPage() {
                       <div>
                         <h2 className="text-xl font-bold text-ink">Profile Basics</h2>
                         <p className="mt-1 text-sm text-ink-3">
-                          Select your operating country and phone number for verification updates and account alerts.
+                          Confirm your profile details. Your name and date of birth should match your identity document.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label htmlFor="kyc-first-name" className={labelCls}>First name</label>
+                          <input
+                            id="kyc-first-name"
+                            value={firstName}
+                            onChange={(e) => setFirstName(e.target.value)}
+                            autoComplete="given-name"
+                            maxLength={80}
+                            className={fieldCls}
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="kyc-last-name" className={labelCls}>Last name</label>
+                          <input
+                            id="kyc-last-name"
+                            value={lastName}
+                            onChange={(e) => setLastName(e.target.value)}
+                            autoComplete="family-name"
+                            maxLength={80}
+                            className={fieldCls}
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label htmlFor="kyc-profile-dob" className={labelCls}>Date of birth</label>
+                        <input
+                          id="kyc-profile-dob"
+                          type="date"
+                          value={dob}
+                          max={new Date().toISOString().slice(0, 10)}
+                          onChange={(e) => setDob(e.target.value)}
+                          className={`${fieldCls} sm:w-64`}
+                          required
+                        />
+                        <p className="mt-1 text-xs text-ink-3">
+                          This is saved to your profile. The current Nigerian NIN provider response does not return a date of birth, so it is not marked provider-verified.
                         </p>
                       </div>
 
@@ -593,20 +689,6 @@ export function KycPage() {
                         </div>
                       )}
 
-                      {kycRegion === 'INTL' && (
-                        <div>
-                          <label htmlFor="kyc-dob" className={labelCls}>
-                            Date of Birth *
-                          </label>
-                          <input
-                            id="kyc-dob"
-                            type="date"
-                            value={dob}
-                            onChange={(e) => setDob(e.target.value)}
-                            className={`${fieldCls} sm:w-64`}
-                          />
-                        </div>
-                      )}
                     </div>
 
                     <button type="submit" className={`${btnPrimaryCls} w-full`}>

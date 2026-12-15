@@ -21,6 +21,23 @@ var (
 	ninPattern  = regexp.MustCompile(`^\d{11}$`)
 )
 
+func validateDateOfBirth(value string) error {
+	value = strings.TrimSpace(value)
+	if !datePattern.MatchString(value) {
+		return errors.New("Date of birth must use YYYY-MM-DD")
+	}
+	date, err := time.Parse("2006-01-02", value)
+	if err != nil {
+		return errors.New("Invalid date of birth")
+	}
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	if date.After(today) {
+		return errors.New("Date of birth cannot be in the future")
+	}
+	return nil
+}
+
 type kycStatusResponse struct {
 	Status                  string     `json:"status"`
 	KYCRegion               string     `json:"kycRegion"`
@@ -32,6 +49,7 @@ type kycStatusResponse struct {
 	DocumentType            string     `json:"documentType"`
 	DocumentMasked          string     `json:"documentMasked"`
 	DOB                     string     `json:"dob"`
+	DOBVerificationStatus   string     `json:"dobVerificationStatus"`
 	LivenessStatus          string     `json:"livenessStatus"`
 	LivenessConfidence      *float64   `json:"livenessConfidence"`
 	Provider                string     `json:"provider"`
@@ -55,7 +73,8 @@ func (s *Server) getKYCStatus(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(k.bvn_masked, ''),
 		       COALESCE(k.document_type, ''),
 		       COALESCE(k.document_masked, ''),
-		       COALESCE(k.dob, ''),
+		       COALESCE(u.date_of_birth::text, NULLIF(k.dob, ''), ''),
+		       COALESCE(k.dob_verification_status, 'not_returned'),
 		       COALESCE(k.liveness_status, 'not_started'),
 		       k.liveness_confidence,
 		       COALESCE(k.provider, 'ninja'),
@@ -71,7 +90,7 @@ func (s *Server) getKYCStatus(w http.ResponseWriter, r *http.Request) {
 	).Scan(
 		&status.Status, &status.KYCRegion, &status.NGIDType, &status.ProviderCode,
 		&status.NinMasked, &status.BvnMasked, &status.DocumentType, &status.DocumentMasked,
-		&status.DOB, &status.LivenessStatus, &livenessConfidence,
+		&status.DOB, &status.DOBVerificationStatus, &status.LivenessStatus, &livenessConfidence,
 		&status.Provider, &status.ProviderReference, &status.RejectionReason,
 		&status.VerifiedAt, &status.UpdatedAt, &country,
 	)
@@ -117,12 +136,24 @@ func (s *Server) initiateKYC(w http.ResponseWriter, r *http.Request) {
 		input.KYCRegion = "NG"
 	}
 
-	if input.KYCRegion == "INTL" {
-		s.initiateInternationalKYC(w, r, input)
+	if input.KYCRegion != "NG" && input.KYCRegion != "INTL" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid KYC region"})
 		return
 	}
-	if input.KYCRegion != "NG" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid KYC region"})
+	input.DOB = strings.TrimSpace(input.DOB)
+	if err := validateDateOfBirth(input.DOB); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if _, err := s.database.Exec(r.Context(), `
+		UPDATE users SET date_of_birth = $1::date, updated_at = NOW() WHERE id = $2`,
+		input.DOB, requestUserID(r)); err != nil {
+		s.logger.Error("kyc_profile_dob_update_failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to save date of birth"})
+		return
+	}
+	if input.KYCRegion == "INTL" {
+		s.initiateInternationalKYC(w, r, input)
 		return
 	}
 	s.initiateNigeriaKYC(w, r, input)
@@ -152,14 +183,6 @@ func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid selfie encoding"})
 		return
 	}
-	if input.DOB == "" || !datePattern.MatchString(input.DOB) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Date of birth must use YYYY-MM-DD"})
-		return
-	}
-	if _, err := time.Parse("2006-01-02", input.DOB); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid date of birth"})
-		return
-	}
 	input.DocumentType = strings.TrimSpace(strings.ToLower(input.DocumentType))
 	input.DocumentNumber = strings.TrimSpace(input.DocumentNumber)
 	input.Country = strings.ToUpper(strings.TrimSpace(input.Country))
@@ -179,9 +202,9 @@ func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request
 	_, err = s.database.Exec(r.Context(), `
 		INSERT INTO kyc_records (
 			user_id, status, kyc_region, document_type, document_masked, document_encrypted,
-			dob, liveness_status, provider, provider_code, rejection_reason
+			dob, dob_verification_status, liveness_status, provider, provider_code, rejection_reason
 		)
-		VALUES ($1, 'pending', 'INTL', $2, $3, $4, $5, 'submitted', 'manual_intl_review', 'PENDING_MANUAL_REVIEW', '')
+		VALUES ($1, 'pending', 'INTL', $2, $3, $4, $5, 'not_returned', 'submitted', 'manual_intl_review', 'PENDING_MANUAL_REVIEW', '')
 		ON CONFLICT (user_id) DO UPDATE SET
 			status = 'pending',
 			kyc_region = 'INTL',
@@ -189,6 +212,7 @@ func (s *Server) initiateInternationalKYC(w http.ResponseWriter, r *http.Request
 			document_masked = EXCLUDED.document_masked,
 			document_encrypted = EXCLUDED.document_encrypted,
 			dob = EXCLUDED.dob,
+			dob_verification_status = 'not_returned',
 			liveness_status = 'submitted',
 			provider = 'manual_intl_review',
 			provider_code = 'PENDING_MANUAL_REVIEW',
@@ -282,10 +306,10 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 		INSERT INTO kyc_records (
 			user_id, status, kyc_region, ng_id_type, nin_masked, nin_encrypted, nin_hash,
 			bvn_masked, bvn_encrypted, bvn_hash, document_type, document_masked, document_encrypted,
-			dob, liveness_status, liveness_confidence, provider, provider_reference, provider_code,
+			dob, dob_verification_status, liveness_status, liveness_confidence, provider, provider_reference, provider_code,
 			rejection_reason, verified_at
 		)
-		VALUES ($1, $2, 'NG', 'nin', $3, '', $4, '', '', '', '', '', '', '', 'not_started', NULL, 'ninja', '', $5, $6, CASE WHEN $2 = 'verified' THEN NOW() ELSE NULL END)
+		VALUES ($1, $2, 'NG', 'nin', $3, '', $4, '', '', '', '', '', '', $7, 'not_returned', 'not_started', NULL, 'ninja', '', $5, $6, CASE WHEN $2 = 'verified' THEN NOW() ELSE NULL END)
 		ON CONFLICT (user_id) DO UPDATE SET
 			status = EXCLUDED.status,
 			kyc_region = 'NG',
@@ -299,7 +323,8 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 			document_type = '',
 			document_masked = '',
 			document_encrypted = '',
-			dob = '',
+			dob = EXCLUDED.dob,
+			dob_verification_status = 'not_returned',
 			liveness_status = 'not_started',
 			liveness_confidence = NULL,
 			provider = 'ninja',
@@ -308,7 +333,7 @@ func (s *Server) initiateNigeriaKYC(w http.ResponseWriter, r *http.Request, inpu
 			rejection_reason = EXCLUDED.rejection_reason,
 			verified_at = EXCLUDED.verified_at,
 			updated_at = NOW()`,
-		uid, status, ninMasked, ninHash, providerCode, rejectionReason,
+		uid, status, ninMasked, ninHash, providerCode, rejectionReason, strings.TrimSpace(input.DOB),
 	)
 	if err != nil {
 		s.logger.Error("kyc_nigeria_store_failed", "error", err)

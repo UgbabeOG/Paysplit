@@ -509,7 +509,7 @@ export function DashboardPage() {
             </div>
             <div className="mt-2 text-xs text-ink-3 truncate">
               {data.collectionAccount
-                ? `${maskNuban(data.collectionAccount.account_number)} • ${data.collectionAccount.bank_name}`
+                ? `${maskNuban(data.collectionAccount.account_number)} • ${data.collectionAccount.bank_name} • TEST`
                 : 'Salary collection account pending KYC'}
             </div>
             <div className="mt-2">

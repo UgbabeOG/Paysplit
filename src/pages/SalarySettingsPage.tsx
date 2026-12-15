@@ -275,9 +275,12 @@ export function SalarySettingsPage() {
           <div>
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-ink">Dedicated Salary Collection Account</h2>
-              <span className="text-xs text-ink-3">
+              <span className="inline-flex items-center gap-1.5 text-xs text-ink-3">
+                <span className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-warning-text">
+                  TEST
+                </span>
                 {collectionQuery.data?.providerConfigured
-                  ? 'Paystack Key Active'
+                  ? 'Paystack Test Mode'
                   : 'Awaiting PAYSTACK_SECRET_KEY'}
               </span>
             </div>
@@ -301,7 +304,12 @@ export function SalarySettingsPage() {
                   </div>
                   <div className="flex justify-between text-sm">
                     <span className="text-ink-3">Status</span>
-                    <StatusText status={collectionQuery.data.collectionAccount.status} />
+                    <span className="inline-flex items-center gap-2">
+                      <span className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-warning-text">
+                        TEST ACCOUNT
+                      </span>
+                      <StatusText status={collectionQuery.data.collectionAccount.status} />
+                    </span>
                   </div>
                 </div>
                 <div className="p-3.5 rounded-lg border border-success-line bg-success-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3">

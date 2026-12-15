@@ -187,6 +187,7 @@ type profileResponse struct {
 	LastName             string    `json:"lastName"`
 	Phone                string    `json:"phone"`
 	Country              string    `json:"country"`
+	DateOfBirth          string    `json:"dateOfBirth"`
 	EmailVerified        bool      `json:"emailVerified"`
 	OnboardingCompleted  bool      `json:"onboardingCompleted"`
 	KYCStatus            string    `json:"kycStatus"`
@@ -202,6 +203,7 @@ func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
 	var hasCollection bool
 	err := s.database.QueryRow(r.Context(), `
 		SELECT u.id::text, u.email, u.first_name, u.last_name, u.phone, u.country,
+		       COALESCE(u.date_of_birth::text, ''),
 		       u.email_verified, u.onboarding_completed, u.created_at,
 		       COALESCE(k.status, 'unverified'),
 		       COALESCE(k.kyc_region, CASE WHEN u.country = 'NG' THEN 'NG' ELSE 'INTL' END),
@@ -213,7 +215,7 @@ func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
 		uid,
 	).Scan(
 		&profile.ID, &profile.Email, &profile.FirstName, &profile.LastName, &profile.Phone,
-		&profile.Country, &profile.EmailVerified, &profile.OnboardingCompleted, &profile.CreatedAt,
+		&profile.Country, &profile.DateOfBirth, &profile.EmailVerified, &profile.OnboardingCompleted, &profile.CreatedAt,
 		&profile.KYCStatus, &profile.KYCRegion, &profile.LivenessStatus, &hasCollection,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -256,6 +258,7 @@ func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
 		"lastName":             profile.LastName,
 		"phone":                profile.Phone,
 		"country":              profile.Country,
+		"dateOfBirth":          profile.DateOfBirth,
 		"emailVerified":        profile.EmailVerified,
 		"onboardingCompleted":  profile.OnboardingCompleted,
 		"kycStatus":            profile.KYCStatus,
@@ -281,6 +284,7 @@ type profileUpdateRequest struct {
 	LastName            *string `json:"lastName"`
 	Phone               *string `json:"phone"`
 	Country             *string `json:"country"`
+	DateOfBirth         *string `json:"dateOfBirth"`
 	OnboardingCompleted *bool   `json:"onboardingCompleted"`
 }
 
@@ -289,7 +293,8 @@ func (s *Server) updateProfile(w http.ResponseWriter, r *http.Request) {
 	if !decodeRequest(w, r, &input) {
 		return
 	}
-	if input.FirstName == nil && input.LastName == nil && input.Phone == nil && input.Country == nil && input.OnboardingCompleted == nil {
+	if input.FirstName == nil && input.LastName == nil && input.Phone == nil && input.Country == nil &&
+		input.DateOfBirth == nil && input.OnboardingCompleted == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "At least one profile field is required"})
 		return
 	}
@@ -300,6 +305,12 @@ func (s *Server) updateProfile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid profile fields"})
 		return
 	}
+	if input.DateOfBirth != nil && strings.TrimSpace(*input.DateOfBirth) != "" {
+		if err := validateDateOfBirth(*input.DateOfBirth); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
 	var profile profileResponse
 	err := s.database.QueryRow(r.Context(), `
 		UPDATE users
@@ -308,15 +319,16 @@ func (s *Server) updateProfile(w http.ResponseWriter, r *http.Request) {
 		    phone = COALESCE($3, phone),
 		    country = COALESCE($4, country),
 		    onboarding_completed = COALESCE($5, onboarding_completed),
+		    date_of_birth = CASE WHEN $6 THEN NULLIF($7, '')::date ELSE date_of_birth END,
 		    updated_at = NOW()
-		WHERE id = $6
-		RETURNING id::text, email, first_name, last_name, phone, country,
+		WHERE id = $8
+		RETURNING id::text, email, first_name, last_name, phone, country, COALESCE(date_of_birth::text, ''),
 		          email_verified, onboarding_completed, created_at`,
 		trimmed(input.FirstName), trimmed(input.LastName), trimmed(input.Phone), upper(input.Country),
-		input.OnboardingCompleted, requestUserID(r),
+		input.OnboardingCompleted, input.DateOfBirth != nil, trimmed(input.DateOfBirth), requestUserID(r),
 	).Scan(
 		&profile.ID, &profile.Email, &profile.FirstName, &profile.LastName, &profile.Phone,
-		&profile.Country, &profile.EmailVerified, &profile.OnboardingCompleted, &profile.CreatedAt,
+		&profile.Country, &profile.DateOfBirth, &profile.EmailVerified, &profile.OnboardingCompleted, &profile.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "User profile is not available"})
@@ -933,19 +945,27 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	// Reuse a previously persisted Paystack customer code (e.g. from an
+	// earlier partial attempt) so retries never create duplicate customers.
+	var existingCustomerCode string
+	_ = s.database.QueryRow(r.Context(), `
+		SELECT COALESCE(provider_customer_code, '') FROM collection_accounts WHERE user_id = $1 LIMIT 1`,
+		uid).Scan(&existingCustomerCode)
+
 	dva, err := s.paystackFull.CreateDedicatedAccount(r.Context(), paystack.DedicatedAccountInput{
 		Email:         email,
 		FirstName:     firstName,
 		LastName:      lastName,
 		Phone:         phone,
 		PreferredBank: body.PreferredBank,
+		CustomerCode:  existingCustomerCode,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "code": "PROVIDER_API_ERROR"})
 		return
 	}
 
-	bankSlug := fallbackStr(dva.BankCode, "wema-bank")
+	bankSlug := fallbackStr(dva.BankCode, "test-bank")
 	var id string
 	err = s.database.QueryRow(r.Context(), `
 		INSERT INTO collection_accounts (
@@ -953,6 +973,16 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 			account_number, account_name, bank_name, bank_slug, currency, status
 		)
 		VALUES ($1, 'paystack', $2, $3, $4, $5, $6, $7, 'NGN', 'active')
+		ON CONFLICT (user_id) DO UPDATE SET
+			provider_customer_code = EXCLUDED.provider_customer_code,
+			provider_account_id = EXCLUDED.provider_account_id,
+			account_number = EXCLUDED.account_number,
+			account_name = EXCLUDED.account_name,
+			bank_name = EXCLUDED.bank_name,
+			bank_slug = EXCLUDED.bank_slug,
+			currency = EXCLUDED.currency,
+			status = 'active',
+			updated_at = NOW()
 		RETURNING id::text`,
 		uid, dva.ProviderCustomerID, dva.ProviderAccountID,
 		dva.AccountNumber, dva.AccountName, dva.BankName, bankSlug,
