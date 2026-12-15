@@ -10,3 +10,25 @@ coverage/
 
 .vercel
 config.bat
+
+# Environment variables and secrets
+!.env.example
+!.env.template
+
+# Local databases and data
+*.db
+*.sqlite
+*.sqlite3
+.pgdata/
+.paysplit-pgdata/
+
+# Certificates and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local files and logs
+*.log
+logs/
+tmp/

@@ -3317,7 +3317,6 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       const countRes = await db.query<{ cnt: string }>(`SELECT COUNT(*) AS cnt FROM admin_accounts`);
       const count = Number(countRes.rows[0]?.cnt ?? 0);
       res.json({
-        passcodeEnvConfigured,
         bootstrapped: passcodeEnvConfigured || count > 0,
       });
     } catch (err) {
@@ -4170,6 +4169,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
 
   app.post('/api/v1/admin/users/:id/test-payin', requireAdmin, sensitiveRateLimit, async (req: AuthenticatedRequest, res, next) => {
     try {
+      if (process.env.NODE_ENV === 'production') {
+        return res.status(403).json({ error: 'Admin test pay-in is disabled in production', code: 'TEST_PAYIN_DISABLED' });
+      }
       if (!isValidUuid(req.params.id)) return res.status(400).json({ error: 'Invalid user ID' });
       const schema = z.object({
         amountKobo: z.number().int().positive().max(1_000_000_000_000),
