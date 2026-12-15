@@ -177,6 +177,59 @@ async function registerUser(baseUrl: string, email: string) {
   return (await res.json()) as { token: string; user: { id: string; email: string } };
 }
 
+test('collects phone at signup, persists it to the profile, and carries updates into KYC prefill', async () => {
+  const h = await startTestHarness();
+  try {
+    // Registration without a phone number is rejected.
+    const missingPhoneRes = await fetch(`${h.baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'phone-signup@example.com',
+        password: 'StrongPassword123!',
+        firstName: 'Ada',
+        lastName: 'Okafor',
+      }),
+    });
+    assert.equal(missingPhoneRes.status, 400);
+
+    // Registration with a phone persists it on the profile (the KYC prefill source).
+    const { token } = await registerUser(h.baseUrl, 'phone-signup@example.com');
+    const headers = { Authorization: `Bearer ${token}` };
+
+    const meRes = await fetch(`${h.baseUrl}/api/v1/me`, { headers });
+    assert.equal(meRes.status, 200);
+    const me = (await meRes.json()) as { phone?: string };
+    assert.equal(me.phone, '+2348012345678');
+
+    // A phone change (e.g. corrected during onboarding/KYC) updates the profile
+    // and remains the value KYC prefills from on the next visit.
+    const updateRes = await fetch(`${h.baseUrl}/api/v1/me`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '+2348098765432' }),
+    });
+    assert.equal(updateRes.status, 200);
+    const updated = (await updateRes.json()) as { phone?: string };
+    assert.equal(updated.phone, '+2348098765432');
+
+    const meAfterRes = await fetch(`${h.baseUrl}/api/v1/me`, { headers });
+    assert.equal(meAfterRes.status, 200);
+    const meAfter = (await meAfterRes.json()) as { phone?: string };
+    assert.equal(meAfter.phone, '+2348098765432');
+
+    // Invalid phone formats are rejected on profile update.
+    const invalidRes = await fetch(`${h.baseUrl}/api/v1/me`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: 'not-a-phone' }),
+    });
+    assert.equal(invalidRes.status, 400);
+  } finally {
+    await h.close();
+  }
+});
+
 test('direct Nigerian KYC returns a synchronous result and persists only a masked NIN', async () => {
   const saved = {
     apiKey: process.env.NINJA_API_KEY,

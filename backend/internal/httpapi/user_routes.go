@@ -26,6 +26,27 @@ type userIDContextKey struct{}
 
 var countryCodePattern = regexp.MustCompile(`^[A-Za-z]{2}$`)
 
+var (
+	phoneNumberPattern        = regexp.MustCompile(`^\+?\d{7,16}$`)
+	nigerianPhonePattern      = regexp.MustCompile(`^\+234\d{10}$`)
+	nigerianTrunkPhonePattern = regexp.MustCompile(`^\+2340\d{10}$`)
+	phoneSeparatorPattern     = regexp.MustCompile(`[\s()-]`)
+)
+
+// validatePhoneNumber mirrors the API-wide phone format rules: after removing
+// separators the number must be 7–16 digits with an optional leading +, and a
+// +234 number must carry a structurally valid Nigerian national number.
+func validatePhoneNumber(phone string) bool {
+	cleaned := phoneSeparatorPattern.ReplaceAllString(strings.TrimSpace(phone), "")
+	if cleaned == "" || !phoneNumberPattern.MatchString(cleaned) {
+		return false
+	}
+	if strings.HasPrefix(cleaned, "+234") {
+		return nigerianPhonePattern.MatchString(cleaned) || nigerianTrunkPhonePattern.MatchString(cleaned)
+	}
+	return true
+}
+
 func (s *Server) clerkAuthEnabled() bool {
 	return s.auth != nil && s.clerkKey != "" && s.clerkDirectory != nil
 }
@@ -303,6 +324,10 @@ func (s *Server) updateProfile(w http.ResponseWriter, r *http.Request) {
 		input.Phone != nil && len(*input.Phone) > 20 ||
 		input.Country != nil && !countryCodePattern.MatchString(*input.Country) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid profile fields"})
+		return
+	}
+	if input.Phone != nil && strings.TrimSpace(*input.Phone) != "" && !validatePhoneNumber(*input.Phone) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid phone number format"})
 		return
 	}
 	if input.DateOfBirth != nil && strings.TrimSpace(*input.DateOfBirth) != "" {

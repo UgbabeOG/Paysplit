@@ -267,7 +267,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       confirmPassword: z.string().optional(),
       firstName: z.string().trim().min(1).max(80),
       lastName: z.string().trim().min(1).max(80),
-      phone: z.string().trim().min(7).max(20).optional().default(''),
+      phone: z.string().trim().min(7, 'Enter a valid phone number').max(20),
       country: z.string().trim().min(2).max(2).optional().default('NG'),
     })
     .refine(

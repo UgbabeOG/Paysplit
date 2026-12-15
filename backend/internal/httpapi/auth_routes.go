@@ -63,6 +63,10 @@ func (s *Server) registerUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "First name, last name, and valid 2-letter country code are required"})
 		return
 	}
+	if !validatePhoneNumber(input.Phone) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A valid phone number is required"})
+		return
+	}
 
 	passwordHash, err := security.HashPassword(input.Password)
 	if err != nil {

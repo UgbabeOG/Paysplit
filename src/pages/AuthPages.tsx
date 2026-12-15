@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   alertErrorSmCls,
   alertSuccessCls,
@@ -402,11 +402,20 @@ export function OnboardingPage() {
   const [sandboxOtpHint, setSandboxOtpHint] = useState<string | null>(null);
 
   const [employerName, setEmployerName] = useState('');
+  const [phone, setPhone] = useState(user?.phone || '');
   const [expectedSalary, setExpectedSalary] = useState('600000');
   const [payDay, setPayDay] = useState('25');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dvaStatus, setDvaStatus] = useState<string | null>(null);
+
+  // Prefill the phone collected at sign-up (or provided by the auth provider)
+  // without clobbering anything the user has already typed.
+  useEffect(() => {
+    if (user?.phone) {
+      setPhone((prev) => prev || user.phone || '');
+    }
+  }, [user?.phone]);
 
   const code = otpDigits.join('');
 
@@ -496,6 +505,10 @@ export function OnboardingPage() {
   const handleCompleteOnboarding = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (phone.trim().length < 7) {
+      setError('Enter a valid phone number. It will prefill your KYC verification and can be changed there.');
+      return;
+    }
     const kobo = nairaStringToKobo(expectedSalary);
     if (kobo === null) {
       setError('Enter a valid monthly salary amount in Naira.');
@@ -518,8 +531,9 @@ export function OnboardingPage() {
       await apiFetch('/api/v1/me', {
         method: 'PUT',
         token,
-        body: { onboardingCompleted: true },
+        body: { onboardingCompleted: true, phone: phone.trim() },
       });
+      updateSessionUser({ phone: phone.trim() });
 
       try {
         await apiFetch('/api/v1/collection-accounts', { method: 'POST', token });
@@ -694,6 +708,24 @@ export function OnboardingPage() {
             placeholder="e.g. Talent Nation Technologies"
             className={fieldCls}
           />
+        </div>
+
+        <div>
+          <label htmlFor="onb-phone" className={labelCls}>
+            Phone number
+          </label>
+          <input
+            id="onb-phone"
+            type="tel"
+            autoComplete="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder="+234 801 234 5678"
+            className={fieldCls}
+          />
+          <p className="mt-1 text-xs text-ink-3">
+            Saved to your profile and prefilled in KYC verification. You can change it there.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
