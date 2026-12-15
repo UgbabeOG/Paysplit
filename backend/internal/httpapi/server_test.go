@@ -260,3 +260,19 @@ func TestTypedNilProviderClientsAreNotConfigured(t *testing.T) {
 		t.Fatalf("webhook with unconfigured provider = %d %q, want 503", webhookRes.Code, webhookRes.Body.String())
 	}
 }
+
+func TestAdminTestPayInDisabledInProduction(t *testing.T) {
+	server := New(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.ConfigureRuntime(RuntimeOptions{
+		SessionSecret: strings.Repeat("s", 40),
+		AppEnv:        "production",
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/users/00000000-0000-4000-8000-000000000001/test-payin", strings.NewReader(`{"amountKobo":1000}`))
+	req.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
+	rec := httptest.NewRecorder()
+	server.adminTriggerTestPayIn(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "TEST_PAYIN_DISABLED") {
+		t.Fatalf("production test-payin = %d %q, want 403 TEST_PAYIN_DISABLED", rec.Code, rec.Body.String())
+	}
+}

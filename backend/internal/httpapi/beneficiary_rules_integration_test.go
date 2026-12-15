@@ -251,7 +251,7 @@ func TestNINVerificationStoresOnlyMaskedAndHashedValue(t *testing.T) {
 	server := New(pool, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server.ConfigureKYC(nil, secrets)
 	nin := "12345678901"
-	payload := `{"kycRegion":"NG","ngIdType":"nin","nin":"` + nin + `"}`
+	payload := `{"kycRegion":"NG","ngIdType":"nin","nin":"` + nin + `","dob":"1990-05-17"}`
 	response := invokeUserHandler(t, userID, http.MethodPost, "/api/v1/kyc/initiate", payload, server.initiateKYC)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("initiate KYC without provider = %d %s, want provider unavailable", response.Code, response.Body.String())
