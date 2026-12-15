@@ -16,7 +16,7 @@ import (
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/ledger"
 	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/monnify"
 	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
 	userstore "github.com/UgbabeOG/Paysplit/backend/internal/users"
@@ -869,7 +869,7 @@ func (s *Server) getCollectionAccount(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"collectionAccount":    nil,
 			"hasCollectionAccount": false,
-			"providerConfigured":   s.paystackFull != nil,
+			"providerConfigured":   s.paymentFull != nil,
 		})
 		return
 	}
@@ -879,7 +879,7 @@ func (s *Server) getCollectionAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hasCollectionAccount": true,
-		"providerConfigured":   s.paystackFull != nil,
+		"providerConfigured":   s.paymentFull != nil,
 		"collectionAccount": map[string]any{
 			"id":                   id,
 			"provider":             provider,
@@ -955,7 +955,7 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if s.paystackFull == nil {
+	if s.paymentFull == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": "Monnify sandbox credentials are required to provision virtual salary accounts",
 			"code":  "PROVIDER_CREDENTIALS_MISSING",
@@ -977,7 +977,7 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 		SELECT COALESCE(provider_customer_code, '') FROM collection_accounts WHERE user_id = $1 LIMIT 1`,
 		uid).Scan(&existingCustomerCode)
 
-	dva, err := s.paystackFull.CreateDedicatedAccount(r.Context(), paystack.DedicatedAccountInput{
+	dva, err := s.paymentFull.CreateDedicatedAccount(r.Context(), monnify.DedicatedAccountInput{
 		Email:         email,
 		FirstName:     firstName,
 		LastName:      lastName,
@@ -990,7 +990,7 @@ func (s *Server) provisionCollectionAccount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	bankSlug := fallbackStr(dva.BankCode, "test-bank")
+	bankSlug := fallbackStr(dva.BankCode, "reserved-account")
 	var id string
 	err = s.database.QueryRow(r.Context(), `
 		INSERT INTO collection_accounts (
@@ -1044,7 +1044,7 @@ type requeryCollectionRequest struct {
 }
 
 func (s *Server) requeryCollectionAccount(w http.ResponseWriter, r *http.Request) {
-	if s.paystackFull == nil {
+	if s.paymentFull == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": "Payment provider is not configured",
 			"code":  "PROVIDER_CREDENTIALS_MISSING",
@@ -1075,7 +1075,7 @@ func (s *Server) requeryCollectionAccount(w http.ResponseWriter, r *http.Request
 
 	ref := strings.TrimSpace(input.ProviderReference)
 	if ref != "" {
-		verified, vErr := s.paystackFull.VerifyIncomingPayment(r.Context(), ref)
+		verified, vErr := s.paymentFull.VerifyIncomingPayment(r.Context(), ref)
 		if vErr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": vErr.Error()})
 			return
@@ -1116,7 +1116,7 @@ func (s *Server) requeryCollectionAccount(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := s.paystackFull.RequeryDedicatedAccount(r.Context(), acctNum, bankSlug, time.Now().UTC().Format("2006-01-02")); err != nil {
+	if err := s.paymentFull.RequeryDedicatedAccount(r.Context(), acctNum, bankSlug, time.Now().UTC().Format("2006-01-02")); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}

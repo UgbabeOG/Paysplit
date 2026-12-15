@@ -12,7 +12,7 @@ React + TypeScript + Vite (Stateless SPA + Light/Dark CSS Theme)
           ▼
 Go REST API (/api/v1/*, backend/cmd/api)   [or Express local bridge: server.ts]
   ├── httpapi/       (Auth/Clerk/Admin isolation, rate limiting, CORS, strict JSON)
-  ├── providers/     (Paystack DVA/resolve/transfers, Ninja direct NIN verification, Resend)
+  ├── providers/     (Monnify DVA/resolve/transfers, Ninja direct NIN verification, Resend)
   ├── allocations/   (Zero-float int64 kobo priority engine & percentage-of-gross math)
   ├── ledger/        (Balanced double-entry postings & user balance reconciliation)
   ├── splits/        (ACID salary intake, KYC gates, Run Now, wallet withdrawals, reversals)
@@ -85,7 +85,7 @@ docker build -t paysplit-api .
 The root `vercel.json` configures one Vercel project with a static Vite frontend, the Go API service, and a Go worker daemon. Requests to `/api/*` go to the Go service; all other paths go to the SPA. The worker daemon keeps the queue polling independently of API traffic. Vercel Services and Daemons are currently public beta products.
 
 1. Connect the repository to the Vercel `paysplit` project and deploy from the `main` branch.
-2. Add the Go backend's production environment variables in Vercel. Required values include `DATABASE_URL` (prefer Neon's pooled connection string), Clerk production keys and issuer/JWKS URL, an approved Ninja `NINJA_API_KEY` with direct NIN verification access, a Paystack `sk_test_` key, Resend credentials, and strong `SESSION_SECRET`, `KYC_ENCRYPTION_KEY`, `KYC_HMAC_KEY`, and `ADMIN_PASSCODE` values. Set `NINJA_BASE_URL=https://api.ninja.boucloud.io`, `APP_ENV=production`, `APP_URL` and `CORS_ORIGIN` to the production Vercel origin, and `PAYSPLIT_DISABLE_INLINE_WORKER=true` so only the daemon runs the worker. Direct NIN access must be sandbox-certified before production use. Never expose backend secrets with a `VITE_` prefix.
+2. Add the Go backend's production environment variables in Vercel. Required values include `DATABASE_URL` (prefer Neon's pooled connection string), Clerk production keys and issuer/JWKS URL, an approved Ninja `NINJA_API_KEY` with direct NIN verification access, Monnify sandbox credentials (`MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_CONTRACT_CODE`), Resend credentials, and strong `SESSION_SECRET`, `KYC_ENCRYPTION_KEY`, `KYC_HMAC_KEY`, and `ADMIN_PASSCODE` values. Set `NINJA_BASE_URL=https://api.ninja.boucloud.io`, `APP_ENV=production`, `APP_URL` and `CORS_ORIGIN` to the production Vercel origin, and `PAYSPLIT_DISABLE_INLINE_WORKER=true` so only the daemon runs the worker. Direct NIN access must be sandbox-certified before production use. Never expose backend secrets with a `VITE_` prefix.
 3. Keep `VITE_API_BASE_URL` unset in Vercel: the frontend calls `/api/...` on the same origin and Vercel routes those requests to the Go service. Redeploy after setting environment variables.
 
 The Go API applies database migrations at startup. The daemon runs one worker instance in `iad1`, starts with the production deployment, and is subject to Vercel Daemons beta availability and usage quotas. Vercel preview deployments do not start daemons; the Go API also enforces an exact CORS origin, so previews require a matching `CORS_ORIGIN` before authenticated browser calls can work.

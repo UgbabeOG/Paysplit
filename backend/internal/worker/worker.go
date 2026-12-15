@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
 )
@@ -320,5 +319,3 @@ func minInt(a, b int) int {
 	}
 	return b
 }
-
-var _ = paystack.TransferResult{}

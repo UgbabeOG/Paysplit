@@ -68,7 +68,6 @@ func TestLoadProductionRequiresSessionSecret(t *testing.T) {
 	t.Setenv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example")
 	t.Setenv("NINJA_API_KEY", "sk_test_example")
 	t.Setenv("NINJA_FLOW_ID", "vf_test")
-	t.Setenv("PAYSTACK_SECRET_KEY", "sk_test_example")
 	t.Setenv("MONNIFY_API_KEY", "MK_TEST_example")
 	t.Setenv("MONNIFY_SECRET_KEY", "monnify-test-secret")
 	t.Setenv("MONNIFY_CONTRACT_CODE", "TESTCONTRACT1")

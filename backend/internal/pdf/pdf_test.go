@@ -14,7 +14,7 @@ func TestGenerateTransactionReceiptProducesValidPDF(t *testing.T) {
 		DestinationLabel:  "Family Support (GTBank)",
 		AmountKobo:        2500000,
 		Status:            "successful",
-		Provider:          "paystack",
+		Provider:          "monnify",
 		ProviderReference: "ps_trf_001",
 		CreatedAt:         "2026-04-01T12:00:00Z",
 	})

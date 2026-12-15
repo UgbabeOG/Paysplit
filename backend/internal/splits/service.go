@@ -16,14 +16,14 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/allocations"
 	"github.com/UgbabeOG/Paysplit/backend/internal/ledger"
 	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/monnify"
 	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 )
 
 type PaymentGateway interface {
-	CreateTransferRecipient(context.Context, paystack.TransferRecipientInput) (paystack.TransferRecipientResult, error)
-	InitiateTransfer(context.Context, paystack.InitiateTransferInput) (paystack.TransferResult, error)
-	VerifyTransfer(context.Context, string) (paystack.TransferResult, error)
+	CreateTransferRecipient(context.Context, monnify.TransferRecipientInput) (monnify.TransferRecipientResult, error)
+	InitiateTransfer(context.Context, monnify.InitiateTransferInput) (monnify.TransferResult, error)
+	VerifyTransfer(context.Context, string) (monnify.TransferResult, error)
 }
 
 type KYCBlockedError struct {
@@ -639,7 +639,7 @@ func (s *Service) ProcessSalaryCycle(ctx context.Context, cycleID, userID, trigg
 
 		if s.gateway == nil {
 			failedCount++
-			_ = s.MarkBeneficiaryTransferFailed(ctx, leg.id, leg.allocID, "Paystack transfer provider is not configured")
+			_ = s.MarkBeneficiaryTransferFailed(ctx, leg.id, leg.allocID, "Monnify transfer provider is not configured")
 			continue
 		}
 
@@ -685,14 +685,14 @@ func (s *Service) ProcessSalaryCycle(ctx context.Context, cycleID, userID, trigg
 		)
 
 		transferAttempted = true
-		trRes, trErr := s.gateway.InitiateTransfer(ctx, paystack.InitiateTransferInput{
+		trRes, trErr := s.gateway.InitiateTransfer(ctx, monnify.InitiateTransferInput{
 			AmountKobo:    leg.amountKobo,
 			RecipientCode: recipientCode,
 			Reference:     transferRef,
 			Reason:        "PaySplit allocation: " + leg.destLabel,
 		})
 		if trErr != nil {
-			if transferAttempted && paystack.IsUncertainError(trErr) {
+			if transferAttempted && monnify.IsUncertainError(trErr) {
 				_ = s.MarkBeneficiaryTransferUnknown(ctx, leg.id, leg.allocID, trErr.Error())
 			} else {
 				failedCount++
@@ -859,7 +859,7 @@ func (s *Service) ensureTransferRecipient(ctx context.Context, userID, beneficia
 		return recipientCode.String, nil
 	}
 
-	created, err := s.gateway.CreateTransferRecipient(ctx, paystack.TransferRecipientInput{
+	created, err := s.gateway.CreateTransferRecipient(ctx, monnify.TransferRecipientInput{
 		Name:          name,
 		AccountNumber: accountNumber,
 		BankCode:      bankCode,

@@ -4,7 +4,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { createDatabase } from './src/server/db/client.ts';
 import { createPaySplitApp } from './src/server/app.ts';
-import { PaystackProvider } from './src/server/providers/paystack.ts';
+import { MonnifyProvider } from './src/server/providers/monnify.ts';
 import { NinjaKycProvider } from './src/server/providers/ninja.ts';
 import { NotificationService } from './src/server/providers/resend.ts';
 import { SalarySplitService } from './src/server/domain/salarySplitService.ts';
@@ -22,7 +22,7 @@ async function startServer() {
       : rawPort || process.env.DEFAULT_APP_PORT || 3000,
   );
   const db = await createDatabase();
-  const paymentProvider = new PaystackProvider();
+  const paymentProvider = new MonnifyProvider();
   const kycProvider = new NinjaKycProvider();
   const notifications = new NotificationService(db);
   const splitService = new SalarySplitService(db, paymentProvider, notifications);

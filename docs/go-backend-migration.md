@@ -9,12 +9,12 @@ React + TypeScript SPA (`src/`) → Versioned Go REST API (`backend/`) → Postg
 All core domain logic and HTTP `/api/v1/*` routes have been ported from the transition TypeScript/Express server (`src/server/`) into Go under `backend/`:
 
 - **`backend/cmd/api`**: HTTP server startup, automatic embedded migrations (`001`–`006`), graceful shutdown, background worker lifecycle, and `/app/paysplit-api healthcheck` subcommand for container health checks.
-- **`backend/internal/config`**: Fail-closed configuration validation (`DATABASE_URL`, `APP_ENV`, `PORT`, `CORS_ORIGIN`, encryption/session secrets, Clerk/Paystack/Ninja/Resend credentials, and live-mode payout guardrails).
+- **`backend/internal/config`**: Fail-closed configuration validation (`DATABASE_URL`, `APP_ENV`, `PORT`, `CORS_ORIGIN`, encryption/session secrets, Clerk/Monnify/Ninja/Resend credentials, and live-mode payout guardrails).
 - **`backend/internal/database`**: Bounded `pgxpool` connection pool (`MaxConns=15`, `MinConns=1`) and embedded `golang-migrate` runner recording versions in `paysplit_go_schema_migrations`.
 - **`backend/internal/security`**: `scrypt` password hashing, HMAC-SHA256 JWT signing/verification with `token_version` revocation, SHA-256 hashing, identity masking, and currency formatting.
 - **`backend/internal/auth` & `backend/internal/users`**: Dual Clerk RS256/JWKS + local email/password authentication, fail-closed subject isolation, and transactional provisioning of KYC, salary profile, default savings wallet, and 5 double-entry financial accounts.
 - **`backend/internal/kyc` & `backend/internal/providers/ninja`**: encrypted international KYC storage and direct Ninja NIN/name verification with masked/HMAC-only NIN storage; International KYC retains document and liveness review.
-- **`backend/internal/providers/paystack`**: Test-mode Paystack adapter for banks directory, NUBAN resolution, DVA creation/requery, incoming transaction verification, transfer recipient registration, uncertain-timeout transfer handling, transfer status reconciliation, and raw-body HMAC-SHA512 webhook verification.
+- **`backend/internal/providers/monnify`**: Test-mode Monnify adapter for banks directory, NUBAN resolution, DVA creation/requery, incoming transaction verification, transfer recipient registration, uncertain-timeout transfer handling, transfer status reconciliation, and raw-body HMAC-SHA512 webhook verification.
 - **`backend/internal/allocations` & `backend/internal/ledger`**: Zero-float `int64` kobo allocation calculation (`1–10` priority with creation tie-break, percentage calculated against gross salary base, skipping unfundable fixed rules) and balanced double-entry ledger posting (`ReconcileUserBalances`).
 - **`backend/internal/splits`**: Atomic incoming salary recording, KYC-held cycles, `FOR UPDATE` split execution, per-destination 1-rule enforcement, manual `"Run Now"`, failed transfer reversals, and Wallet-to-collection withdrawals.
 - **`backend/internal/worker`**: Multi-instance safe `processing_jobs` polling (`FOR UPDATE SKIP LOCKED`), stale lease recovery (`locked_at` > 2m), uncertain transfer status reconciliation, and informational payday reminders.
@@ -29,4 +29,4 @@ All core domain logic and HTTP `/api/v1/*` routes have been ported from the tran
 
 ## Cutover Gate
 
-See **[Completion Criteria](./completion-criteria.md)** for the full checklist before retiring the legacy Express bridge in production (specifically running `TEST_DATABASE_URL=... go test ./backend/...` against PostgreSQL 15+ and executing sandbox Paystack/Ninja/Resend checks with real credentials).
+See **[Completion Criteria](./completion-criteria.md)** for the full checklist before retiring the legacy Express bridge in production (specifically running `TEST_DATABASE_URL=... go test ./backend/...` against PostgreSQL 15+ and executing sandbox Monnify/Ninja/Resend checks with real credentials).

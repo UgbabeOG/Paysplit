@@ -23,14 +23,14 @@ import {
 } from '../src/server/providers/types.ts';
 
 class TestPaymentProvider implements PaymentProvider {
-  public readonly providerName = 'paystack';
+  public readonly providerName = 'monnify';
   public transferCalls: InitiateTransferInput[] = [];
   public verifyTransferCalls: string[] = [];
   public failForRecipient: Set<string> = new Set();
   public pendingOnFirstAttempt: Set<string> = new Set();
   public verifiedPayments = new Map<string, VerifiedIncomingPayment>();
   public transferResults = new Map<string, TransferStatusResult>();
-  public readonly webhookSecret = 'test_paystack_webhook_secret';
+  public readonly webhookSecret = 'test_monnify_webhook_secret';
 
   isConfigured() {
     return true;
@@ -50,13 +50,13 @@ class TestPaymentProvider implements PaymentProvider {
 
   async createDedicatedAccount(input: DedicatedAccountInput): Promise<DedicatedAccountResult> {
     return {
-      provider: 'paystack',
-      customerCode: 'CUS_test_1',
+      provider: 'monnify',
+      customerCode: 'PS-TEST0001',
       providerAccountId: '101',
       accountNumber: '9930000902',
       accountName: `${input.firstName} ${input.lastName}`,
-      bankName: 'Test Bank',
-      bankSlug: 'test-bank',
+      bankName: 'Monnify Sandbox Bank',
+      bankSlug: 'reserved-account',
       currency: 'NGN',
     };
   }
@@ -441,14 +441,14 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     }
 
     // 7. Invalid webhook signature rejected
-    const badSigRes = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+    const badSigRes = await fetch(`${h.baseUrl}/api/v1/webhooks/monnify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': 'bad_sig' },
-      body: JSON.stringify({ event: 'charge.success', data: { reference: 'SAL_1' } }),
+      headers: { 'Content-Type': 'application/json', 'monnify-signature': 'bad_sig' },
+      body: JSON.stringify({ eventType: 'SUCCESSFUL_TRANSACTION', eventData: { transactionReference: 'SAL_1' } }),
     });
     assert.equal(badSigRes.status, 401);
 
-    // 7b. Non-dedicated-collection-account charge (e.g. ordinary card payment) MUST NOT trigger salary cycle or credit ledger
+    // 7b. Non-reserved-account payment (e.g. ordinary card payment) MUST NOT trigger salary cycle or credit ledger
     h.paymentProvider.verifiedPayments.set('CARD_REF_999', {
       reference: 'CARD_REF_999',
       amountKobo: 50_000_000,
@@ -461,16 +461,23 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       paidAt: new Date().toISOString(),
     });
     const cardPayload = JSON.stringify({
-      event: 'charge.success',
-      data: { id: 4999, reference: 'CARD_REF_999', amount: 50_000_000 },
+      eventType: 'SUCCESSFUL_TRANSACTION',
+      eventData: {
+        transactionReference: 'CARD_REF_999',
+        paymentStatus: 'PAID',
+        amountPaid: 500000,
+        currency: 'NGN',
+        paymentMethod: 'CARD',
+        destinationAccountInformation: { accountNumber: '9930000902' },
+      },
     });
     const cardSig = crypto
       .createHmac('sha512', h.paymentProvider.webhookSecret)
       .update(cardPayload)
       .digest('hex');
-    const cardWhRes = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+    const cardWhRes = await fetch(`${h.baseUrl}/api/v1/webhooks/monnify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': cardSig },
+      headers: { 'Content-Type': 'application/json', 'monnify-signature': cardSig },
       body: cardPayload,
     });
     assert.equal(cardWhRes.status, 200);
@@ -483,13 +490,13 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     });
     assert.equal(requeryCardRes.status, 403);
 
-    // 8. Valid Paystack dedicated collection account incoming salary webhook (₦600,000 = 60,000,000 kobo)
+    // 8. Valid Monnify reserved collection account incoming salary webhook (₦600,000 = 60,000,000 kobo)
     h.paymentProvider.verifiedPayments.set('SAL_REF_001', {
       reference: 'SAL_REF_001',
       amountKobo: 60_000_000,
       currency: 'NGN',
       status: 'success',
-      channel: 'dedicated_nuban',
+      channel: 'reserved_account',
       senderName: 'Talent Nation Payroll',
       senderBank: 'Zenith Bank',
       receiverAccountNumber: '9930000902',
@@ -497,12 +504,15 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
     });
 
     const webhookPayload = JSON.stringify({
-      event: 'charge.success',
-      data: {
-        id: 5001,
-        reference: 'SAL_REF_001',
-        amount: 60_000_000,
-        authorization: { receiver_bank_account_number: '9930000902' },
+      eventType: 'SUCCESSFUL_TRANSACTION',
+      eventData: {
+        transactionReference: 'SAL_REF_001',
+        paymentStatus: 'PAID',
+        amountPaid: 600000,
+        currency: 'NGN',
+        paymentMethod: 'ACCOUNT_TRANSFER',
+        product: { type: 'RESERVED_ACCOUNT', reference: 'PS-TEST0001' },
+        destinationAccountInformation: { accountNumber: '9930000902' },
       },
     });
     const validSig = crypto
@@ -510,17 +520,17 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       .update(webhookPayload)
       .digest('hex');
 
-    const wh1 = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+    const wh1 = await fetch(`${h.baseUrl}/api/v1/webhooks/monnify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': validSig },
+      headers: { 'Content-Type': 'application/json', 'monnify-signature': validSig },
       body: webhookPayload,
     });
     assert.equal(wh1.status, 200);
 
     // Duplicate webhook must NOT double-credit or create a second salary cycle
-    const wh2 = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+    const wh2 = await fetch(`${h.baseUrl}/api/v1/webhooks/monnify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': validSig },
+      headers: { 'Content-Type': 'application/json', 'monnify-signature': validSig },
       body: webhookPayload,
     });
     assert.equal(wh2.status, 200);
@@ -559,23 +569,30 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       amountKobo: 10_000_000,
       currency: 'NGN',
       status: 'success',
-      channel: 'dedicated_nuban',
+      channel: 'reserved_account',
       senderName: 'Blocked Employer',
       senderBank: 'Zenith Bank',
       receiverAccountNumber: '9930000902',
       paidAt: new Date().toISOString(),
     });
     const blockedWhPayload = JSON.stringify({
-      event: 'charge.success',
-      data: { id: 5099, reference: 'SAL_BLOCKED_KYC', amount: 10_000_000 },
+      eventType: 'SUCCESSFUL_TRANSACTION',
+      eventData: {
+        transactionReference: 'SAL_BLOCKED_KYC',
+        paymentStatus: 'PAID',
+        amountPaid: 100000,
+        currency: 'NGN',
+        product: { type: 'RESERVED_ACCOUNT', reference: 'PS-TEST0001' },
+        destinationAccountInformation: { accountNumber: '9930000902' },
+      },
     });
     const blockedWhSig = crypto
       .createHmac('sha512', h.paymentProvider.webhookSecret)
       .update(blockedWhPayload)
       .digest('hex');
-    const blockedWhRes = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+    const blockedWhRes = await fetch(`${h.baseUrl}/api/v1/webhooks/monnify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': blockedWhSig },
+      headers: { 'Content-Type': 'application/json', 'monnify-signature': blockedWhSig },
       body: blockedWhPayload,
     });
     assert.equal(blockedWhRes.status, 200);
@@ -697,25 +714,27 @@ test('enforces auth, cross-user isolation, webhook signatures, KYC gate, ledger 
       amountKobo: 30_000_000,
       currency: 'NGN',
       status: 'success',
-      channel: 'dedicated_nuban',
+      channel: 'reserved_account',
       senderName: 'Talent Nation Payroll',
       senderBank: 'Zenith Bank',
       receiverAccountNumber: '9930000902',
       paidAt: new Date().toISOString(),
     });
     const whPayload2 = JSON.stringify({
-      event: 'charge.success',
-      data: {
-        id: 5002,
-        reference: 'SAL_REF_002',
-        amount: 30_000_000,
-        authorization: { receiver_bank_account_number: '9930000902' },
+      eventType: 'SUCCESSFUL_TRANSACTION',
+      eventData: {
+        transactionReference: 'SAL_REF_002',
+        paymentStatus: 'PAID',
+        amountPaid: 300000,
+        currency: 'NGN',
+        product: { type: 'RESERVED_ACCOUNT', reference: 'PS-TEST0001' },
+        destinationAccountInformation: { accountNumber: '9930000902' },
       },
     });
     const sig2 = crypto.createHmac('sha512', h.paymentProvider.webhookSecret).update(whPayload2).digest('hex');
-    const whCycle2 = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+    const whCycle2 = await fetch(`${h.baseUrl}/api/v1/webhooks/monnify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': sig2 },
+      headers: { 'Content-Type': 'application/json', 'monnify-signature': sig2 },
       body: whPayload2,
     });
     assert.equal(whCycle2.status, 200);
@@ -1160,23 +1179,30 @@ test('covers concurrent split execution, direct Ninja KYC gating, full rule edit
       amountKobo: 40_000_000,
       currency: 'NGN',
       status: 'success',
-      channel: 'dedicated_nuban',
+      channel: 'reserved_account',
       senderName: 'Concurrent Corp',
       senderBank: 'GTBank',
       receiverAccountNumber: '9930000902',
       paidAt: new Date().toISOString(),
     });
     const concWhPayload = JSON.stringify({
-      event: 'charge.success',
-      data: { id: 9001, reference: 'SAL_CONC_1', amount: 40_000_000 },
+      eventType: 'SUCCESSFUL_TRANSACTION',
+      eventData: {
+        transactionReference: 'SAL_CONC_1',
+        paymentStatus: 'PAID',
+        amountPaid: 400000,
+        currency: 'NGN',
+        product: { type: 'RESERVED_ACCOUNT', reference: 'PS-TEST0001' },
+        destinationAccountInformation: { accountNumber: '9930000902' },
+      },
     });
     const concWhSig = crypto
       .createHmac('sha512', h.paymentProvider.webhookSecret)
       .update(concWhPayload)
       .digest('hex');
-    await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+    await fetch(`${h.baseUrl}/api/v1/webhooks/monnify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': concWhSig },
+      headers: { 'Content-Type': 'application/json', 'monnify-signature': concWhSig },
       body: concWhPayload,
     });
     const concCycleId = (
@@ -1247,30 +1273,37 @@ test('covers concurrent split execution, direct Ninja KYC gating, full rule edit
     // 5. Failed webhook retry path
     await h.db.query(
       `INSERT INTO webhook_events (provider, provider_event_id, event_type, signature_valid, payload, status)
-       VALUES ('paystack', 'charge.success:SAL_RETRY_WH', 'charge.success', TRUE, '{}'::jsonb, 'failed')`,
+       VALUES ('monnify', 'SUCCESSFUL_TRANSACTION:SAL_RETRY_WH', 'SUCCESSFUL_TRANSACTION', TRUE, '{}'::jsonb, 'failed')`,
     );
     h.paymentProvider.verifiedPayments.set('SAL_RETRY_WH', {
       reference: 'SAL_RETRY_WH',
       amountKobo: 5_000_000,
       currency: 'NGN',
       status: 'success',
-      channel: 'dedicated_nuban',
+      channel: 'reserved_account',
       senderName: 'Retry Employer',
       senderBank: 'GTBank',
       receiverAccountNumber: '9930000902',
       paidAt: new Date().toISOString(),
     });
     const retryWhPayload = JSON.stringify({
-      event: 'charge.success',
-      data: { id: 9002, reference: 'SAL_RETRY_WH', amount: 5_000_000 },
+      eventType: 'SUCCESSFUL_TRANSACTION',
+      eventData: {
+        transactionReference: 'SAL_RETRY_WH',
+        paymentStatus: 'PAID',
+        amountPaid: 50000,
+        currency: 'NGN',
+        product: { type: 'RESERVED_ACCOUNT', reference: 'PS-TEST0001' },
+        destinationAccountInformation: { accountNumber: '9930000902' },
+      },
     });
     const retryWhSig = crypto
       .createHmac('sha512', h.paymentProvider.webhookSecret)
       .update(retryWhPayload)
       .digest('hex');
-    const retryWhRes = await fetch(`${h.baseUrl}/api/v1/webhooks/payments`, {
+    const retryWhRes = await fetch(`${h.baseUrl}/api/v1/webhooks/monnify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': retryWhSig },
+      headers: { 'Content-Type': 'application/json', 'monnify-signature': retryWhSig },
       body: retryWhPayload,
     });
     assert.equal(retryWhRes.status, 200);

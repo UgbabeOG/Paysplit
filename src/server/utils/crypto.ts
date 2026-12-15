@@ -12,7 +12,9 @@ export function assertProductionSecrets(): void {
   const required = [
     'DATABASE_URL',
     'CLERK_SECRET_KEY',
-    'PAYSTACK_SECRET_KEY',
+    'MONNIFY_API_KEY',
+    'MONNIFY_SECRET_KEY',
+    'MONNIFY_CONTRACT_CODE',
     'RESEND_API_KEY',
     'ADMIN_PASSCODE',
   ];

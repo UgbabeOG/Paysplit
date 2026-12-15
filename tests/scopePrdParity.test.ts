@@ -24,7 +24,7 @@ import {
 } from '../src/server/providers/types.ts';
 
 class ParityPaymentProvider implements PaymentProvider {
-  public readonly providerName = 'paystack';
+  public readonly providerName = 'monnify';
   public transferCalls: InitiateTransferInput[] = [];
   public verifiedPayments = new Map<string, VerifiedIncomingPayment>();
   public readonly webhookSecret = 'parity_secret';
@@ -40,13 +40,13 @@ class ParityPaymentProvider implements PaymentProvider {
   }
   async createDedicatedAccount(input: DedicatedAccountInput): Promise<DedicatedAccountResult> {
     return {
-      provider: 'paystack',
-      customerCode: 'CUS_parity_1',
+      provider: 'monnify',
+      customerCode: 'PS-PARITY001',
       providerAccountId: '201',
       accountNumber: '9930001122',
       accountName: `${input.firstName} ${input.lastName}`,
-      bankName: 'Test Bank',
-      bankSlug: 'test-bank',
+      bankName: 'Monnify Sandbox Bank',
+      bankSlug: 'reserved-account',
       currency: 'NGN',
     };
   }
@@ -332,7 +332,7 @@ test('enforces PRD parity: confirmPassword, password change + session revocation
     await h.db.query(
       `INSERT INTO payment_transactions (
          user_id, tx_type, savings_wallet_id, destination_label, amount_kobo, status, provider, idempotency_key
-       ) VALUES ($1, 'savings_transfer', $2, 'Pending Test', 100000, 'pending', 'paystack', 'pending_guard_1')`,
+       ) VALUES ($1, 'savings_transfer', $2, 'Pending Test', 100000, 'pending', 'monnify', 'pending_guard_1')`,
       [regBody.user.id, wallet.id],
     );
     const blockedWalletDelete = await fetch(`${h.baseUrl}/api/v1/wallets/${wallet.id}`, {

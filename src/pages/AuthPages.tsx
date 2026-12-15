@@ -52,7 +52,7 @@ const registerSchema = z
 
 function AuthBrandLink({ dark = false }: { dark?: boolean }) {
   return (
-    <Link to="/" className="flex items-center gap-2.5" aria-label="PaySplit home">
+    <Link to="/?from=logo" className="flex items-center gap-2.5" aria-label="PaySplit home">
       <span
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-solid text-on-brand"
         aria-hidden="true"

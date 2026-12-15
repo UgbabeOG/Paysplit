@@ -16,7 +16,6 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/notifications"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/monnify"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/splits"
 )
 
@@ -26,8 +25,8 @@ type Server struct {
 	logger            *slog.Logger
 	auth              *auth.Verifier
 	clerkDirectory    auth.UserDirectory
-	paystack          bankProvider
-	paystackFull      paystackGateway
+	payment           bankProvider
+	paymentFull       paymentGateway
 	ninja             kycProvider
 	kycSecrets        kystore.Secrets
 	kycSecretsOK      bool
@@ -47,19 +46,19 @@ type Server struct {
 }
 
 type bankProvider interface {
-	ListBanks(context.Context) ([]paystack.Bank, error)
-	ResolveBankAccount(context.Context, string, string) (paystack.ResolvedAccount, error)
+	ListBanks(context.Context) ([]monnify.Bank, error)
+	ResolveBankAccount(context.Context, string, string) (monnify.ResolvedAccount, error)
 	VerifyWebhookSignature([]byte, string) bool
-	VerifyIncomingPayment(context.Context, string) (paystack.VerifiedIncomingPayment, error)
+	VerifyIncomingPayment(context.Context, string) (monnify.VerifiedIncomingPayment, error)
 }
 
-type paystackGateway interface {
+type paymentGateway interface {
 	bankProvider
-	CreateDedicatedAccount(context.Context, paystack.DedicatedAccountInput) (paystack.DedicatedAccountResult, error)
+	CreateDedicatedAccount(context.Context, monnify.DedicatedAccountInput) (monnify.DedicatedAccountResult, error)
 	RequeryDedicatedAccount(context.Context, string, string, string) error
-	CreateTransferRecipient(context.Context, paystack.TransferRecipientInput) (paystack.TransferRecipientResult, error)
-	InitiateTransfer(context.Context, paystack.InitiateTransferInput) (paystack.TransferResult, error)
-	VerifyTransfer(context.Context, string) (paystack.TransferResult, error)
+	CreateTransferRecipient(context.Context, monnify.TransferRecipientInput) (monnify.TransferRecipientResult, error)
+	InitiateTransfer(context.Context, monnify.InitiateTransferInput) (monnify.TransferResult, error)
+	VerifyTransfer(context.Context, string) (monnify.TransferResult, error)
 }
 
 type kycProvider interface {
@@ -95,22 +94,19 @@ func New(database *pgxpool.Pool, origin string, logger *slog.Logger) *Server {
 	}
 }
 
-func NewWithAuth(database *pgxpool.Pool, origin string, logger *slog.Logger, verifier *auth.Verifier, clerkPublishableKey string, clerkDirectory auth.UserDirectory, paystackClient bankProvider) *Server {
+func NewWithAuth(database *pgxpool.Pool, origin string, logger *slog.Logger, verifier *auth.Verifier, clerkPublishableKey string, clerkDirectory auth.UserDirectory, paymentClient bankProvider) *Server {
 	server := New(database, origin, logger)
 	server.auth = verifier
 	server.clerkKey = clerkPublishableKey
 	server.clerkDirectory = clerkDirectory
 	// A typed-nil provider client must not masquerade as a configured
 	// provider inside the bankProvider interface.
-	if client, ok := paystackClient.(*paystack.Client); ok && client == nil {
-		paystackClient = nil
+	if client, ok := paymentClient.(*monnify.Client); ok && client == nil {
+		paymentClient = nil
 	}
-	if client, ok := paystackClient.(*monnify.Client); ok && client == nil {
-		paystackClient = nil
-	}
-	server.paystack = paystackClient
-	if full, ok := paystackClient.(paystackGateway); ok {
-		server.paystackFull = full
+	server.payment = paymentClient
+	if full, ok := paymentClient.(paymentGateway); ok {
+		server.paymentFull = full
 	}
 	return server
 }
@@ -132,16 +128,13 @@ func (s *Server) ConfigureRuntime(opts RuntimeOptions) {
 	if opts.PaymentClient != nil {
 		// Guard against typed-nil clients masquerading as configured providers.
 		nilClient := false
-		if client, ok := opts.PaymentClient.(*paystack.Client); ok && client == nil {
-			nilClient = true
-		}
 		if client, ok := opts.PaymentClient.(*monnify.Client); ok && client == nil {
 			nilClient = true
 		}
 		if !nilClient {
-			s.paystack = opts.PaymentClient
-			if full, ok := opts.PaymentClient.(paystackGateway); ok {
-				s.paystackFull = full
+			s.payment = opts.PaymentClient
+			if full, ok := opts.PaymentClient.(paymentGateway); ok {
+				s.paymentFull = full
 			}
 		}
 	}
@@ -280,13 +273,12 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 		mode = "clerk"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":             "ok",
-		"timestamp":          time.Now().UTC().Format(time.RFC3339),
-		"authMode":           mode,
-		"paystackConfigured": s.paystack != nil,
-		"monnifyConfigured":  s.paystack != nil,
-		"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
-		"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
+		"status":            "ok",
+		"timestamp":         time.Now().UTC().Format(time.RFC3339),
+		"authMode":          mode,
+		"monnifyConfigured": s.payment != nil,
+		"ninjaConfigured":   s.ninja != nil && s.ninja.IsConfigured(),
+		"resendConfigured":  s.notifier != nil && s.notifier.IsEmailConfigured(),
 	})
 }
 
@@ -310,11 +302,10 @@ func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
 			"authMode":            "clerk",
 			"clerkPublishableKey": s.clerkKey,
 			"providers": map[string]any{
-				"paystackConfigured": s.paystack != nil,
-				"monnifyConfigured":  s.paystack != nil,
-				"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
-				"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
-				"databaseMode":       "postgres",
+				"monnifyConfigured": s.payment != nil,
+				"ninjaConfigured":   s.ninja != nil && s.ninja.IsConfigured(),
+				"resendConfigured":  s.notifier != nil && s.notifier.IsEmailConfigured(),
+				"databaseMode":      "postgres",
 			},
 		})
 		return
@@ -324,11 +315,10 @@ func (s *Server) authConfiguration(w http.ResponseWriter, _ *http.Request) {
 			"authMode":            "local",
 			"clerkPublishableKey": "",
 			"providers": map[string]any{
-				"paystackConfigured": s.paystack != nil,
-				"monnifyConfigured":  s.paystack != nil,
-				"ninjaConfigured":    s.ninja != nil && s.ninja.IsConfigured(),
-				"resendConfigured":   s.notifier != nil && s.notifier.IsEmailConfigured(),
-				"databaseMode":       "postgres",
+				"monnifyConfigured": s.payment != nil,
+				"ninjaConfigured":   s.ninja != nil && s.ninja.IsConfigured(),
+				"resendConfigured":  s.notifier != nil && s.notifier.IsEmailConfigured(),
+				"databaseMode":      "postgres",
 			},
 		})
 		return

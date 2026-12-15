@@ -1,5 +1,5 @@
 import React, { lazy, Suspense } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PaySplitAuthProvider, usePaySplitAuth } from './lib/authContext.tsx';
 import { ThemeProvider } from './lib/themeContext.tsx';
@@ -86,6 +86,26 @@ const queryClient = new QueryClient({
   },
 });
 
+function LandingRoute() {
+  const { isLoading, isAuthenticated } = usePaySplitAuth();
+  const location = useLocation();
+  // Arriving via the PaySplit logo (?from=logo) intentionally shows the
+  // landing page even when signed in; every other visit to "/" sends a
+  // signed-in user straight to their dashboard.
+  const fromLogo = new URLSearchParams(location.search).get('from') === 'logo';
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-app text-sm text-ink-3">
+        Verifying session...
+      </div>
+    );
+  }
+  if (isAuthenticated && !fromLogo) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <LandingPage />;
+}
+
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isLoading, isAuthenticated } = usePaySplitAuth();
   if (isLoading) {
@@ -115,7 +135,7 @@ export default function App() {
               }
             >
             <Routes>
-            <Route path="/" element={<LandingPage />} />
+            <Route path="/" element={<LandingRoute />} />
             <Route path="/login/*" element={<LoginPage />} />
             <Route path="/register/*" element={<RegisterPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />

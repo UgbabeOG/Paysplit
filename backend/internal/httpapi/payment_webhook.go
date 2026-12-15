@@ -55,7 +55,7 @@ type signaturePolicy interface {
 // independently re-verified through the Monnify API before any value is
 // recorded, and events are deduplicated on the provider transaction reference.
 func (s *Server) monnifyWebhook(w http.ResponseWriter, r *http.Request) {
-	if s.paystack == nil {
+	if s.payment == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Payment provider is not configured"})
 		return
 	}
@@ -65,9 +65,9 @@ func (s *Server) monnifyWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	signature := strings.TrimSpace(r.Header.Get("monnify-signature"))
-	signatureValid := s.paystack.VerifyWebhookSignature(raw, signature)
+	signatureValid := s.payment.VerifyWebhookSignature(raw, signature)
 	required := true
-	if policy, ok := s.paystack.(signaturePolicy); ok {
+	if policy, ok := s.payment.(signaturePolicy); ok {
 		required = policy.SignatureRequired()
 	}
 	if (signature != "" && !signatureValid) || (signature == "" && required) {
@@ -133,7 +133,7 @@ func (s *Server) monnifyWebhook(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.EqualFold(eventType, "SUCCESSFUL_TRANSACTION"):
 		if eventReference != "" {
-			verified, verifyErr := s.paystack.VerifyIncomingPayment(r.Context(), eventReference)
+			verified, verifyErr := s.payment.VerifyIncomingPayment(r.Context(), eventReference)
 			if verifyErr != nil {
 				webhookStatus = "failed"
 				webhookError = "Provider incoming payment verification failed"
@@ -194,8 +194,8 @@ func (s *Server) monnifyWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case strings.Contains(strings.ToUpper(eventType), "DISBURSE"):
-		if eventReference != "" && s.paystackFull != nil && s.splits != nil {
-			verified, verifyErr := s.paystackFull.VerifyTransfer(r.Context(), eventReference)
+		if eventReference != "" && s.paymentFull != nil && s.splits != nil {
+			verified, verifyErr := s.paymentFull.VerifyTransfer(r.Context(), eventReference)
 			if verifyErr != nil {
 				webhookStatus = "failed"
 				webhookError = "Transfer verification failed: " + verifyErr.Error()

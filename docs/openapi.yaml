@@ -37,10 +37,10 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Isolated Compliance & Admin session token
-    paystackSignature:
+    monnifySignature:
       type: apiKey
       in: header
-      name: x-paystack-signature
+      name: monnify-signature
       description: HMAC-SHA512 signature over raw request payload
 
   schemas:
@@ -350,7 +350,7 @@ paths:
     post:
       tags: [Salary & Collection]
       security: [{ bearerAuth: [] }]
-      summary: Provision dedicated Paystack virtual salary collection account (requires verified KYC)
+      summary: Provision dedicated Monnify virtual salary collection account (requires verified KYC)
       responses:
         '201':
           description: Dedicated collection account provisioned
@@ -361,7 +361,7 @@ paths:
     post:
       tags: [Salary & Collection]
       security: [{ bearerAuth: [] }]
-      summary: Verify an incoming Paystack reference or requery DVA status
+      summary: Verify an incoming Monnify reference or requery DVA status
       responses:
         '200':
           description: Payment verified or DVA requeried
@@ -805,11 +805,11 @@ paths:
         '200':
           description: Marked read
 
-  /api/v1/webhooks/payments:
+  /api/v1/webhooks/monnify:
     post:
       tags: [Webhooks]
-      security: [{ paystackSignature: [] }]
-      summary: Paystack dedicated-collection-account credit & transfer outcome webhook
+      security: [{ monnifySignature: [] }]
+      summary: Monnify dedicated-collection-account credit & transfer outcome webhook
       responses:
         '200':
           description: Webhook verified and idempotently processed

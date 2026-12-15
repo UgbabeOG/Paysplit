@@ -251,7 +251,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       authMode: clerkActive ? 'clerk' : 'local',
       clerkPublishableKey: clerkActive ? clerkPub : null,
       providers: {
-        paystackConfigured: paymentProvider.isConfigured(),
+        monnifyConfigured: paymentProvider.isConfigured(),
         ninjaConfigured: kycProvider.isConfigured(),
         resendConfigured: notifications.isEmailConfigured(),
         databaseMode: db.mode,
@@ -1393,9 +1393,9 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         if (verified.status !== 'success') {
           return res.status(400).json({ error: `Payment status is ${verified.status}, not success.` });
         }
-        if (verified.channel !== 'dedicated_nuban') {
+        if (verified.channel !== 'reserved_account') {
           return res.status(403).json({
-            error: 'Only verified dedicated collection account transfers can trigger a salary split.',
+            error: 'Only verified reserved collection account transfers can trigger a salary split.',
           });
         }
         if (!verified.receiverAccountNumber || verified.receiverAccountNumber !== ca.account_number) {
@@ -1416,7 +1416,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       }
 
       await paymentProvider.requeryDedicatedAccount(ca.account_number, ca.bank_slug);
-      return res.json({ requeried: true, message: 'Dedicated account requery triggered with Paystack.' });
+      return res.json({ requeried: true, message: 'Monnify reserved account credits are confirmed via webhook and API verification.' });
     } catch (err) {
       next(err);
     }
@@ -3100,7 +3100,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         formattedAmount: formatNgnFromKobo(Number(t.amount_kobo)),
         currency: String(t.currency || 'NGN'),
         status: String(t.status),
-        provider: String(t.provider || 'paystack'),
+        provider: String(t.provider || 'monnify'),
         timestamp: String(t.created_at),
       };
 
@@ -4232,39 +4232,51 @@ export function createPaySplitApp(deps: AppDependencies): Express {
     }
   });
 
-  // Payment Webhook (Paystack HMAC-SHA512 + retry-safe idempotency + KYC gating + official transaction verify)
-  app.post('/api/v1/webhooks/payments', async (req: AuthenticatedRequest, res, next) => {
+  // Payment Webhook (Monnify HMAC-SHA512 + retry-safe idempotency + KYC gating + official transaction verify)
+  app.post('/api/v1/webhooks/monnify', async (req: AuthenticatedRequest, res, next) => {
     let webhookId: string | undefined;
     try {
-      const sig =
-        (req.headers['x-paystack-signature'] as string | undefined) ||
-        (req.headers['paystack-signature'] as string | undefined);
+      const sig = req.headers['monnify-signature'] as string | undefined;
       const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
 
-      if (!paymentProvider.verifyWebhookSignature(rawBody, sig)) {
+      // Monnify only signs production notifications; sandbox events may omit
+      // the header, in which case the payment is still confirmed via API
+      // verification below before anything is recorded.
+      const signatureRequired = paymentProvider.signatureRequired
+        ? paymentProvider.signatureRequired()
+        : true;
+      if (
+        (sig && !paymentProvider.verifyWebhookSignature(rawBody, sig)) ||
+        (!sig && signatureRequired)
+      ) {
         return res.status(401).json({ error: 'Invalid webhook signature' });
       }
 
       const event = req.body as {
-        event?: string;
-        data?: {
-          id?: number | string;
+        eventType?: string;
+        eventData?: {
+          transactionReference?: string;
+          paymentReference?: string;
           reference?: string;
-          amount?: number;
-          reason?: string;
-          transfer_code?: string;
-          authorization?: {
-            receiver_bank_account_number?: string;
-            sender_name?: string;
-            sender_bank?: string;
-          };
+          paymentStatus?: string;
+          paymentMethod?: string;
+          paidOn?: string;
+          product?: { type?: string; reference?: string };
+          destinationAccountInformation?: { accountNumber?: string };
+          paymentSourceInformation?: Array<{ accountName?: string; bankName?: string }>;
+          customer?: { name?: string; email?: string };
         };
       };
 
-      const eventType = event.event || 'unknown';
-      const eventId = `${eventType}:${event.data?.reference || event.data?.id || ''}`;
+      const eventType = event.eventType || 'unknown';
+      const eventReference =
+        event.eventData?.transactionReference?.trim() ||
+        event.eventData?.paymentReference?.trim() ||
+        event.eventData?.reference?.trim() ||
+        '';
+      const eventId = `${eventType}:${eventReference}`;
 
-      if (!event.data?.reference && !event.data?.id) {
+      if (!eventReference) {
         return res.status(400).json({ error: 'Malformed webhook event' });
       }
 
@@ -4295,11 +4307,11 @@ export function createPaySplitApp(deps: AppDependencies): Express {
       let webhookStatus: 'processed' | 'ignored' = 'processed';
       let webhookError = '';
 
-      if (eventType === 'charge.success' && event.data?.reference) {
-        const verified = await paymentProvider.verifyIncomingPayment(event.data.reference);
+      if (eventType === 'SUCCESSFUL_TRANSACTION' && eventReference) {
+        const verified = await paymentProvider.verifyIncomingPayment(eventReference);
         const receiverAcc =
-          verified.receiverAccountNumber || event.data.authorization?.receiver_bank_account_number || '';
-        const isDedicatedChannel = verified.channel === 'dedicated_nuban';
+          verified.receiverAccountNumber || event.eventData?.destinationAccountInformation?.accountNumber || '';
+        const isDedicatedChannel = verified.channel === 'reserved_account';
 
         if (verified.status === 'success' && isDedicatedChannel && receiverAcc) {
           const caRes = await db.query<{ id: string; user_id: string }>(
@@ -4342,10 +4354,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         } else {
           webhookStatus = 'ignored';
         }
-      } else if (
-        (eventType === 'transfer.success' || eventType === 'transfer.failed' || eventType === 'transfer.reversed') &&
-        event.data?.reference
-      ) {
+      } else if (eventType.toUpperCase().includes('DISBURSE') && eventReference) {
         const txRes = await db.query<{
           id: string;
           allocation_id: string;
@@ -4357,12 +4366,12 @@ export function createPaySplitApp(deps: AppDependencies): Express {
         }>(
           `SELECT id, allocation_id, user_id, salary_cycle_id, amount_kobo, destination_label, status
            FROM payment_transactions WHERE provider_reference = $1`,
-          [event.data.reference],
+          [eventReference],
         );
 
         if (txRes.rows.length > 0) {
           const tx = txRes.rows[0];
-          const verifiedTransfer = await paymentProvider.verifyTransfer(event.data.reference);
+          const verifiedTransfer = await paymentProvider.verifyTransfer(eventReference);
           if (verifiedTransfer.status === 'successful' && tx.status !== 'successful') {
             await splitService.settleBeneficiaryTransferSuccess(
               tx.id,
@@ -4379,7 +4388,7 @@ export function createPaySplitApp(deps: AppDependencies): Express {
             await splitService.markBeneficiaryTransferFailed(
               tx.id,
               tx.allocation_id,
-              verifiedTransfer.failureReason || event.data.reason || 'Transfer failed',
+              verifiedTransfer.failureReason || 'Transfer failed',
             );
             await splitService.recomputeCycleStatus(tx.salary_cycle_id);
           }
@@ -4509,7 +4518,7 @@ function mapTxRow(t: Record<string, unknown>) {
     amountKobo: Number(t.amount_kobo),
     currency: t.currency ?? 'NGN',
     status: t.status,
-    provider: t.provider ?? 'paystack',
+    provider: t.provider ?? 'monnify',
     providerReference: t.provider_reference ?? '',
     failureReason: t.failure_reason ?? '',
     retryCount: Number(t.retry_count ?? 0),

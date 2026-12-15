@@ -13,36 +13,31 @@ import (
 )
 
 type Config struct {
-	AppEnv                string
-	Port                  string
-	DatabaseURL           string
-	CORSOrigin            string
-	SessionSecret         string
-	ClerkSecretKey        string
-	ClerkIssuer           string
-	ClerkJWKSURL          string
-	ClerkAudience         string
-	ClerkPublishableKey   string
-	NinjaAPIKey           string
-	NinjaFlowID           string
-	NinjaBaseURL          string
-	PaystackKey           string
-	PaystackWebhookSecret string
-	PaystackMode          string
-	PaystackBaseURL       string
-	PaystackPublicKey     string
-	MonnifyAPIKey         string
-	MonnifySecretKey      string
-	MonnifyContractCode   string
-	MonnifyBaseURL        string
-	KYCEncryptionKey      string
-	KYCHMACKey            string
-	ResendAPIKey          string
-	ResendFromEmail       string
-	AppURL                string
-	AdminPasscode         string
-	DevAdminBootstrap     bool
-	WorkerInterval        time.Duration
+	AppEnv              string
+	Port                string
+	DatabaseURL         string
+	CORSOrigin          string
+	SessionSecret       string
+	ClerkSecretKey      string
+	ClerkIssuer         string
+	ClerkJWKSURL        string
+	ClerkAudience       string
+	ClerkPublishableKey string
+	NinjaAPIKey         string
+	NinjaFlowID         string
+	NinjaBaseURL        string
+	MonnifyAPIKey       string
+	MonnifySecretKey    string
+	MonnifyContractCode string
+	MonnifyBaseURL      string
+	KYCEncryptionKey    string
+	KYCHMACKey          string
+	ResendAPIKey        string
+	ResendFromEmail     string
+	AppURL              string
+	AdminPasscode       string
+	DevAdminBootstrap   bool
+	WorkerInterval      time.Duration
 }
 
 func Load() (Config, error) {
@@ -54,18 +49,6 @@ func Load() (Config, error) {
 		}
 		workerMs = parsedMs
 	}
-
-	paystackKey := strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY"))
-	paystackWebhook := strings.TrimSpace(os.Getenv("PAYSTACK_WEBHOOK_SECRET"))
-	if paystackWebhook == "" {
-		paystackWebhook = paystackKey
-	}
-	paystackMode := strings.ToLower(strings.TrimSpace(os.Getenv("PAYSTACK_MODE")))
-	paystackBaseURL := strings.TrimSpace(os.Getenv("PAYSTACK_BASE_URL"))
-	if paystackBaseURL == "" {
-		paystackBaseURL = "https://api.paystack.co"
-	}
-	paystackPublicKey := strings.TrimSpace(os.Getenv("PAYSTACK_PUBLIC_KEY"))
 
 	monnifyAPIKey := strings.TrimSpace(os.Getenv("MONNIFY_API_KEY"))
 	monnifySecretKey := strings.TrimSpace(os.Getenv("MONNIFY_SECRET_KEY"))
@@ -86,36 +69,31 @@ func Load() (Config, error) {
 	}
 
 	cfg := Config{
-		AppEnv:                appEnv,
-		Port:                  value("PORT", "8080"),
-		DatabaseURL:           strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		CORSOrigin:            value("CORS_ORIGIN", "http://localhost:3000"),
-		SessionSecret:         sessionSecret,
-		ClerkSecretKey:        strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")),
-		ClerkIssuer:           strings.TrimSpace(os.Getenv("CLERK_ISSUER")),
-		ClerkJWKSURL:          strings.TrimSpace(os.Getenv("CLERK_JWKS_URL")),
-		ClerkAudience:         strings.TrimSpace(os.Getenv("CLERK_AUDIENCE")),
-		ClerkPublishableKey:   strings.TrimSpace(os.Getenv("VITE_CLERK_PUBLISHABLE_KEY")),
-		NinjaAPIKey:           envFirst("NINJA_API_KEY", "NINJA_API_SECRET_KEY"),
-		NinjaFlowID:           strings.TrimSpace(os.Getenv("NINJA_FLOW_ID")),
-		NinjaBaseURL:          ninjaBaseURL,
-		PaystackKey:           paystackKey,
-		PaystackWebhookSecret: paystackWebhook,
-		PaystackMode:          paystackMode,
-		PaystackBaseURL:       paystackBaseURL,
-		PaystackPublicKey:     paystackPublicKey,
-		MonnifyAPIKey:         monnifyAPIKey,
-		MonnifySecretKey:      monnifySecretKey,
-		MonnifyContractCode:   monnifyContractCode,
-		MonnifyBaseURL:        monnifyBaseURL,
-		KYCEncryptionKey:      strings.TrimSpace(os.Getenv("KYC_ENCRYPTION_KEY")),
-		KYCHMACKey:            strings.TrimSpace(os.Getenv("KYC_HMAC_KEY")),
-		ResendAPIKey:          strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
-		ResendFromEmail:       value("RESEND_FROM_EMAIL", "PaySplit <onboarding@resend.dev>"),
-		AppURL:                strings.TrimSpace(os.Getenv("APP_URL")),
-		AdminPasscode:         strings.TrimSpace(os.Getenv("ADMIN_PASSCODE")),
-		DevAdminBootstrap:     strings.EqualFold(strings.TrimSpace(os.Getenv("DEV_ADMIN_BOOTSTRAP")), "true"),
-		WorkerInterval:        time.Duration(workerMs) * time.Millisecond,
+		AppEnv:              appEnv,
+		Port:                value("PORT", "8080"),
+		DatabaseURL:         strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		CORSOrigin:          value("CORS_ORIGIN", "http://localhost:3000"),
+		SessionSecret:       sessionSecret,
+		ClerkSecretKey:      strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")),
+		ClerkIssuer:         strings.TrimSpace(os.Getenv("CLERK_ISSUER")),
+		ClerkJWKSURL:        strings.TrimSpace(os.Getenv("CLERK_JWKS_URL")),
+		ClerkAudience:       strings.TrimSpace(os.Getenv("CLERK_AUDIENCE")),
+		ClerkPublishableKey: strings.TrimSpace(os.Getenv("VITE_CLERK_PUBLISHABLE_KEY")),
+		NinjaAPIKey:         envFirst("NINJA_API_KEY", "NINJA_API_SECRET_KEY"),
+		NinjaFlowID:         strings.TrimSpace(os.Getenv("NINJA_FLOW_ID")),
+		NinjaBaseURL:        ninjaBaseURL,
+		MonnifyAPIKey:       monnifyAPIKey,
+		MonnifySecretKey:    monnifySecretKey,
+		MonnifyContractCode: monnifyContractCode,
+		MonnifyBaseURL:      monnifyBaseURL,
+		KYCEncryptionKey:    strings.TrimSpace(os.Getenv("KYC_ENCRYPTION_KEY")),
+		KYCHMACKey:          strings.TrimSpace(os.Getenv("KYC_HMAC_KEY")),
+		ResendAPIKey:        strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+		ResendFromEmail:     value("RESEND_FROM_EMAIL", "PaySplit <onboarding@resend.dev>"),
+		AppURL:              strings.TrimSpace(os.Getenv("APP_URL")),
+		AdminPasscode:       strings.TrimSpace(os.Getenv("ADMIN_PASSCODE")),
+		DevAdminBootstrap:   strings.EqualFold(strings.TrimSpace(os.Getenv("DEV_ADMIN_BOOTSTRAP")), "true"),
+		WorkerInterval:      time.Duration(workerMs) * time.Millisecond,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required; the Go API does not fall back to an in-memory or local database")
@@ -126,42 +104,15 @@ func Load() (Config, error) {
 	if (cfg.ClerkIssuer == "") != (cfg.ClerkJWKSURL == "") {
 		return Config{}, fmt.Errorf("CLERK_ISSUER and CLERK_JWKS_URL must be configured together")
 	}
-	// Paystack mode/base URL validation. The mode defaults from the secret-key
-	// prefix when PAYSTACK_MODE is unset so existing deployments keep working.
-	if cfg.PaystackMode == "" {
-		switch {
-		case strings.HasPrefix(cfg.PaystackKey, "sk_live_"):
-			cfg.PaystackMode = "live"
-		default:
-			cfg.PaystackMode = "test"
-		}
+	// Monnify base URL validation. Defaults to the sandbox endpoint;
+	// production deployments point this at https://api.monnify.com.
+	monnifyURL, err := url.Parse(cfg.MonnifyBaseURL)
+	if err != nil || monnifyURL.Host == "" || monnifyURL.User != nil {
+		return Config{}, fmt.Errorf("MONNIFY_BASE_URL must be a valid absolute URL")
 	}
-	if cfg.PaystackMode != "test" && cfg.PaystackMode != "live" {
-		return Config{}, fmt.Errorf("PAYSTACK_MODE must be \"test\" or \"live\"")
-	}
-	if cfg.PaystackKey != "" {
-		if cfg.PaystackMode == "test" && !strings.HasPrefix(cfg.PaystackKey, "sk_test_") {
-			return Config{}, fmt.Errorf("PAYSTACK_MODE=test requires a PAYSTACK_SECRET_KEY beginning with sk_test_")
-		}
-		if cfg.PaystackMode == "live" && !strings.HasPrefix(cfg.PaystackKey, "sk_live_") {
-			return Config{}, fmt.Errorf("PAYSTACK_MODE=live requires a PAYSTACK_SECRET_KEY beginning with sk_live_")
-		}
-	}
-	if cfg.PaystackPublicKey != "" {
-		if cfg.PaystackMode == "test" && !strings.HasPrefix(cfg.PaystackPublicKey, "pk_test_") {
-			return Config{}, fmt.Errorf("PAYSTACK_MODE=test requires a PAYSTACK_PUBLIC_KEY beginning with pk_test_")
-		}
-		if cfg.PaystackMode == "live" && !strings.HasPrefix(cfg.PaystackPublicKey, "pk_live_") {
-			return Config{}, fmt.Errorf("PAYSTACK_MODE=live requires a PAYSTACK_PUBLIC_KEY beginning with pk_live_")
-		}
-	}
-	paystackURL, err := url.Parse(cfg.PaystackBaseURL)
-	if err != nil || paystackURL.Host == "" || paystackURL.User != nil {
-		return Config{}, fmt.Errorf("PAYSTACK_BASE_URL must be a valid absolute URL")
-	}
-	isLocalHost := paystackURL.Hostname() == "localhost" || paystackURL.Hostname() == "127.0.0.1"
-	if paystackURL.Scheme != "https" && !isLocalHost {
-		return Config{}, fmt.Errorf("PAYSTACK_BASE_URL must use HTTPS")
+	isLocalHost := monnifyURL.Hostname() == "localhost" || monnifyURL.Hostname() == "127.0.0.1"
+	if monnifyURL.Scheme != "https" && !isLocalHost {
+		return Config{}, fmt.Errorf("MONNIFY_BASE_URL must use HTTPS")
 	}
 	if cfg.ClerkAudience != "" && cfg.ClerkIssuer == "" {
 		return Config{}, fmt.Errorf("CLERK_AUDIENCE requires Clerk issuer and JWKS configuration")

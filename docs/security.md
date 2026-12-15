@@ -8,7 +8,7 @@
 - CORS accepts the configured origin only; HTTP responses include `nosniff`, frame denial, referrer, and no-store headers.
 - Vercel applies a Content Security Policy to frontend and API routes, allowing only same-origin resources plus the documented Clerk and Google Fonts origins; the inline theme bootstrap is pinned by its SHA-256 hash.
 - Go HTTP logs contain method, path, status, and duration, not request bodies, tokens, or provider payloads.
-- Production configuration requires provider/auth/encryption/admin settings, insists on a strong admin passcode, and locks Paystack to test-mode keys while transfer safety is unresolved.
+- Production configuration requires provider/auth/encryption/admin settings, insists on a strong admin passcode, and locks Monnify to test-mode keys while transfer safety is unresolved.
 - Nigerian NINs are submitted through PaySplit's authenticated API and forwarded server-to-server to Ninja for direct identity verification; PaySplit persists only a masked value and optional HMAC fingerprint, and does not collect liveness for this path. International KYC retains its document/liveness flow. Public production admin bootstrap is disabled.
 
 ## Not yet implemented in Go

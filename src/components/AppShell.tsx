@@ -204,7 +204,7 @@ export function AppShell({
             >
               <Menu className="w-5 h-5" />
             </button>
-            <Link to="/dashboard" aria-label="PaySplit dashboard">
+            <Link to="/?from=logo" aria-label="PaySplit home">
               <BrandMark />
             </Link>
           </div>
@@ -360,7 +360,9 @@ export function AppShell({
             aria-label="Mobile navigation"
           >
             <div className="h-16 px-5 flex items-center justify-between border-b border-line">
-              <BrandMark />
+              <Link to="/?from=logo" aria-label="PaySplit home" onClick={() => setMobileOpen(false)}>
+                <BrandMark />
+              </Link>
               <button
                 type="button"
                 onClick={() => setMobileOpen(false)}

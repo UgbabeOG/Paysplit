@@ -16,8 +16,8 @@ import (
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
 	"github.com/UgbabeOG/Paysplit/backend/internal/database"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/monnify"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/users"
 )
 
@@ -78,7 +78,7 @@ func TestBeneficiaryAndRuleAPIsEnforceOwnershipAndAllocationLimits(t *testing.T)
 		t.Fatal(err)
 	}
 	server := New(pool, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	server.paystack = testBankProvider{}
+	server.payment = testBankProvider{}
 	_ = server.Handler()
 
 	firstBeneficiaryResponse := invokeUserHandler(t, ownerID, http.MethodPost, "/api/v1/beneficiaries", `{
@@ -173,12 +173,12 @@ func TestBeneficiaryAndRuleAPIsEnforceOwnershipAndAllocationLimits(t *testing.T)
 
 type testBankProvider struct{}
 
-func (testBankProvider) ListBanks(context.Context) ([]paystack.Bank, error) {
-	return []paystack.Bank{{Name: "Provider Bank", Code: "058"}}, nil
+func (testBankProvider) ListBanks(context.Context) ([]monnify.Bank, error) {
+	return []monnify.Bank{{Name: "Provider Bank", Code: "058"}}, nil
 }
 
-func (testBankProvider) ResolveBankAccount(_ context.Context, accountNumber, bankCode string) (paystack.ResolvedAccount, error) {
-	return paystack.ResolvedAccount{
+func (testBankProvider) ResolveBankAccount(_ context.Context, accountNumber, bankCode string) (monnify.ResolvedAccount, error) {
+	return monnify.ResolvedAccount{
 		AccountNumber: accountNumber,
 		AccountName:   "Provider Verified Name",
 		BankCode:      bankCode,
@@ -189,8 +189,8 @@ func (testBankProvider) VerifyWebhookSignature([]byte, string) bool {
 	return false
 }
 
-func (testBankProvider) VerifyIncomingPayment(context.Context, string) (paystack.VerifiedIncomingPayment, error) {
-	return paystack.VerifiedIncomingPayment{}, nil
+func (testBankProvider) VerifyIncomingPayment(context.Context, string) (monnify.VerifiedIncomingPayment, error) {
+	return monnify.VerifiedIncomingPayment{}, nil
 }
 
 func TestNINVerificationStoresOnlyMaskedAndHashedValue(t *testing.T) {

@@ -21,7 +21,7 @@ The existing PostgreSQL schema and TypeScript financial services use integer kob
 
 ## Known blockers
 
-- The existing Paystack transfer adapter uses provider `balance`; current official docs could not be retrieved for independent verification. Segregated user funds, prefunding, settlement, and reconciliation are unproven. Keep real disbursement disabled.
+- The existing Monnify transfer adapter uses provider `balance`; current official docs could not be retrieved for independent verification. Segregated user funds, prefunding, settlement, and reconciliation are unproven. Keep real disbursement disabled.
 - Go has no ledger/posting, webhook, payout, reversal, or reconciliation API yet.
 - PostgreSQL integration tests for concurrency, crash recovery, uncertain transfers, duplicate events, and reversals remain outstanding.
 

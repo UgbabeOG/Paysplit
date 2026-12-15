@@ -11,7 +11,7 @@
 | Logging | Go `log/slog` JSON handler | Structured standard-library logging without adding an external dependency. Sensitive request/provider data is excluded. |
 | Authentication | Clerk intended | Existing project uses Clerk packages. Go JWT/JWKS validation is not yet implemented; no fake authentication fallback is acceptable. |
 | KYC | Ninja direct identity verification | Uses the server-only Secret Key to verify NIN and profile names directly; no Nigerian liveness check; sandbox certification remains pending. |
-| Payments | Paystack test mode only pending review | Existing adapter must not imply general provider balance is segregated. Official docs were inaccessible during audit; live payouts are blocked until validated. |
+| Payments | Monnify test mode only pending review | Existing adapter must not imply general provider balance is segregated. Official docs were inaccessible during audit; live payouts are blocked until validated. |
 | Email | Resend intended | Existing dependency/legacy service; Go retryable notification worker is not implemented. |
 | Hosting | Vercel frontend, Render-compatible Go container, Neon-compatible PostgreSQL | Matches frontend/API/database separation and affordable managed services. No deployment has been performed. |
 | CI | GitHub Actions | Runs Go formatting/test/vet/build, Bun frontend checks, and Docker build without requiring production credentials. |

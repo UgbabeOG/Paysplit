@@ -8,22 +8,20 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	paystack "github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 )
 
-func dedicatedInput() paystack.DedicatedAccountInput {
-	return paystack.DedicatedAccountInput{
+func dedicatedInput() DedicatedAccountInput {
+	return DedicatedAccountInput{
 		Email: "ada@example.com", FirstName: "Ada", LastName: "Okafor", Phone: "+2348012345678",
 	}
 }
 
-func recipientInput() paystack.TransferRecipientInput {
-	return paystack.TransferRecipientInput{Name: "Mother", AccountNumber: "0123456789", BankCode: "058"}
+func recipientInput() TransferRecipientInput {
+	return TransferRecipientInput{Name: "Mother", AccountNumber: "0123456789", BankCode: "058"}
 }
 
-func transferInput(recipientCode string) paystack.InitiateTransferInput {
-	return paystack.InitiateTransferInput{
+func transferInput(recipientCode string) InitiateTransferInput {
+	return InitiateTransferInput{
 		AmountKobo: 10000000, RecipientCode: recipientCode, Reference: "TRX-1", Reason: "Monthly allocation",
 	}
 }

@@ -9,7 +9,7 @@ export function Footer() {
       <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="flex flex-col gap-6 md:flex-row md:items-start md:justify-between">
           <div className="max-w-md">
-            <Link to="/" className="font-display text-lg font-bold tracking-tight text-ink">
+            <Link to="/?from=logo" className="font-display text-lg font-bold tracking-tight text-ink">
               PaySplit
             </Link>
             <p className="mt-2 text-sm leading-relaxed text-ink-3">

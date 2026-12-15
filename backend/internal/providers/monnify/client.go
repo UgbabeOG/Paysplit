@@ -1,6 +1,6 @@
 // Package monnify implements the payment-provider gateway interfaces used by
 // the httpapi and splits packages on top of Monnify's Reserved Accounts and
-// Disbursements APIs. It replaces the Paystack integration: reserved account
+// Disbursements APIs. Reserved account
 // numbers (NUBANs) are created via POST /bank-transfer/reserved-accounts in
 // the sandbox (https://sandbox.monnify.com) unless configured otherwise.
 //
@@ -26,13 +26,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	paystack "github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 )
 
 const defaultBaseURL = "https://sandbox.monnify.com"
-
-var ErrNotConfigured = paystack.ErrNotConfigured
 
 type Client struct {
 	apiKey       string
@@ -113,14 +109,14 @@ func (c *Client) token(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", &paystack.APIError{Message: "Monnify authentication failed", StatusCode: resp.StatusCode, Code: "AUTH_FAILED"}
+		return "", &APIError{Message: "Monnify authentication failed", StatusCode: resp.StatusCode, Code: "AUTH_FAILED"}
 	}
 	var env envelope
 	if err := json.Unmarshal(body, &env); err != nil {
 		return "", err
 	}
 	if !env.RequestSuccessful || env.ResponseCode != "0" {
-		return "", &paystack.APIError{Message: fallbackStr(env.ResponseMessage, "Monnify authentication failed"), StatusCode: resp.StatusCode, Code: fallbackStr(env.ResponseCode, "AUTH_FAILED")}
+		return "", &APIError{Message: fallbackStr(env.ResponseMessage, "Monnify authentication failed"), StatusCode: resp.StatusCode, Code: fallbackStr(env.ResponseCode, "AUTH_FAILED")}
 	}
 	var tok struct {
 		AccessToken string `json:"accessToken"`
@@ -183,14 +179,14 @@ func (c *Client) do(ctx context.Context, method, path string, payload any, out a
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		c.invalidateToken()
-		return &paystack.APIError{Message: "Monnify access token expired or invalid", StatusCode: resp.StatusCode, Code: "TOKEN_EXPIRED"}
+		return &APIError{Message: "Monnify access token expired or invalid", StatusCode: resp.StatusCode, Code: "TOKEN_EXPIRED"}
 	}
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return &paystack.APIError{Message: "Unexpected Monnify response", StatusCode: resp.StatusCode, Code: "BAD_RESPONSE"}
+		return &APIError{Message: "Unexpected Monnify response", StatusCode: resp.StatusCode, Code: "BAD_RESPONSE"}
 	}
 	if !env.RequestSuccessful || env.ResponseCode != "0" {
-		return &paystack.APIError{
+		return &APIError{
 			Message:    fallbackStr(env.ResponseMessage, "Monnify API request failed"),
 			StatusCode: resp.StatusCode,
 			Code:       fallbackStr(env.ResponseCode, "API_ERROR"),
@@ -216,7 +212,7 @@ func (c *Client) VerifyWebhookSignature(raw []byte, signature string) bool {
 }
 
 // ListBanks returns Monnify's supported bank list mapped to the gateway DTO.
-func (c *Client) ListBanks(ctx context.Context) ([]paystack.Bank, error) {
+func (c *Client) ListBanks(ctx context.Context) ([]Bank, error) {
 	var banks []struct {
 		Name string `json:"name"`
 		Code string `json:"code"`
@@ -224,18 +220,18 @@ func (c *Client) ListBanks(ctx context.Context) ([]paystack.Bank, error) {
 	if err := c.do(ctx, http.MethodGet, "/api/v1/banks", nil, &banks); err != nil {
 		return nil, err
 	}
-	result := make([]paystack.Bank, 0, len(banks))
+	result := make([]Bank, 0, len(banks))
 	for _, bank := range banks {
 		if strings.TrimSpace(bank.Name) == "" || strings.TrimSpace(bank.Code) == "" {
 			continue
 		}
-		result = append(result, paystack.Bank{Name: bank.Name, Code: bank.Code})
+		result = append(result, Bank{Name: bank.Name, Code: bank.Code})
 	}
 	return result, nil
 }
 
 // ResolveBankAccount performs a Monnify name enquiry for a bank account.
-func (c *Client) ResolveBankAccount(ctx context.Context, accountNumber, bankCode string) (paystack.ResolvedAccount, error) {
+func (c *Client) ResolveBankAccount(ctx context.Context, accountNumber, bankCode string) (ResolvedAccount, error) {
 	query := url.Values{}
 	query.Set("accountNumber", strings.TrimSpace(accountNumber))
 	query.Set("bankCode", strings.TrimSpace(bankCode))
@@ -245,12 +241,12 @@ func (c *Client) ResolveBankAccount(ctx context.Context, accountNumber, bankCode
 		BankCode      string `json:"bankCode"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/api/v2/disbursements/account/validate?"+query.Encode(), nil, &data); err != nil {
-		return paystack.ResolvedAccount{}, err
+		return ResolvedAccount{}, err
 	}
 	if strings.TrimSpace(data.AccountName) == "" {
-		return paystack.ResolvedAccount{}, errors.New("Monnify name enquiry did not return an account name")
+		return ResolvedAccount{}, errors.New("Monnify name enquiry did not return an account name")
 	}
-	return paystack.ResolvedAccount{
+	return ResolvedAccount{
 		AccountNumber: fallbackStr(data.AccountNumber, strings.TrimSpace(accountNumber)),
 		AccountName:   strings.TrimSpace(data.AccountName),
 		BankCode:      fallbackStr(data.BankCode, strings.TrimSpace(bankCode)),
@@ -275,12 +271,12 @@ type reservedAccountData struct {
 	Status               string `json:"status"`
 }
 
-func (d reservedAccountData) result(reference, fallbackName string) paystack.DedicatedAccountResult {
+func (d reservedAccountData) result(reference, fallbackName string) DedicatedAccountResult {
 	status := strings.ToLower(strings.TrimSpace(d.Status))
 	if status == "" {
 		status = "active"
 	}
-	return paystack.DedicatedAccountResult{
+	return DedicatedAccountResult{
 		ProviderCustomerID: reference,
 		ProviderAccountID:  d.ReservationReference,
 		AccountNumber:      strings.TrimSpace(d.AccountNumber),
@@ -300,7 +296,7 @@ func (c *Client) getReservedAccount(ctx context.Context, reference string) (rese
 // CreateDedicatedAccount reserves a Monnify account number (NUBAN) for the
 // user. When input.CustomerCode is a previously persisted account reference,
 // it is reused so retries never create duplicate reservations.
-func (c *Client) CreateDedicatedAccount(ctx context.Context, input paystack.DedicatedAccountInput) (paystack.DedicatedAccountResult, error) {
+func (c *Client) CreateDedicatedAccount(ctx context.Context, input DedicatedAccountInput) (DedicatedAccountResult, error) {
 	name := strings.TrimSpace(strings.TrimSpace(input.FirstName) + " " + strings.TrimSpace(input.LastName))
 	if name == "" {
 		name = "PaySplit User"
@@ -327,10 +323,10 @@ func (c *Client) CreateDedicatedAccount(ctx context.Context, input paystack.Dedi
 		"customerEmail":    input.Email,
 		"customerName":     name,
 	}, &data); err != nil {
-		return paystack.DedicatedAccountResult{}, err
+		return DedicatedAccountResult{}, err
 	}
 	if strings.TrimSpace(data.AccountNumber) == "" {
-		return paystack.DedicatedAccountResult{}, &paystack.APIError{Message: "Monnify reserved account assignment is pending", StatusCode: http.StatusBadGateway, Code: "DVA_PENDING"}
+		return DedicatedAccountResult{}, &APIError{Message: "Monnify reserved account assignment is pending", StatusCode: http.StatusBadGateway, Code: "DVA_PENDING"}
 	}
 	return data.result(reference, name), nil
 }
@@ -345,7 +341,7 @@ func (c *Client) RequeryDedicatedAccount(_ context.Context, _, _, _ string) erro
 // VerifyIncomingPayment re-checks a Monnify transaction by reference and
 // normalizes it into the gateway DTO. Amounts arrive in naira and are
 // converted to exact kobo.
-func (c *Client) VerifyIncomingPayment(ctx context.Context, reference string) (paystack.VerifiedIncomingPayment, error) {
+func (c *Client) VerifyIncomingPayment(ctx context.Context, reference string) (VerifiedIncomingPayment, error) {
 	var tx struct {
 		TransactionReference string          `json:"transactionReference"`
 		PaymentReference     string          `json:"paymentReference"`
@@ -367,7 +363,7 @@ func (c *Client) VerifyIncomingPayment(ctx context.Context, reference string) (p
 		} `json:"paymentSourceInformation"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/api/v1/transactions/"+url.PathEscape(reference), nil, &tx); err != nil {
-		return paystack.VerifiedIncomingPayment{}, err
+		return VerifiedIncomingPayment{}, err
 	}
 	statusRaw := fallbackStr(tx.PaymentStatus, tx.TransactionStatus)
 	params := map[string]bool{"PAID": true, "SUCCESS": true, "SUCCESSFUL": true, "COMPLETED": true}
@@ -377,7 +373,7 @@ func (c *Client) VerifyIncomingPayment(ctx context.Context, reference string) (p
 	refMatches := strings.EqualFold(tx.TransactionReference, reference) || strings.EqualFold(tx.PaymentReference, reference)
 	currencyOK := tx.Currency == "" || strings.EqualFold(strings.TrimSpace(tx.Currency), "NGN")
 	if !paid || !refMatches || amountErr != nil || amountKobo <= 0 || !currencyOK || accountNumber == "" {
-		return paystack.VerifiedIncomingPayment{}, errors.New("Monnify transaction verification did not provide a successful incoming payment")
+		return VerifiedIncomingPayment{}, errors.New("Monnify transaction verification did not provide a successful incoming payment")
 	}
 	channel := "reserved_account"
 	if method := strings.ToLower(strings.TrimSpace(tx.PaymentMethod)); method != "" && !strings.EqualFold(tx.Product.Type, "RESERVED_ACCOUNT") {
@@ -389,7 +385,7 @@ func (c *Client) VerifyIncomingPayment(ctx context.Context, reference string) (p
 		senderName = fallbackStr(tx.PaymentSourceInformation[0].AccountName, senderName)
 		senderBank = fallbackStr(tx.PaymentSourceInformation[0].BankName, senderBank)
 	}
-	return paystack.VerifiedIncomingPayment{
+	return VerifiedIncomingPayment{
 		Reference:     reference,
 		Status:        "success",
 		AmountKobo:    amountKobo,
@@ -404,10 +400,10 @@ func (c *Client) VerifyIncomingPayment(ctx context.Context, reference string) (p
 
 // CreateTransferRecipient resolves the beneficiary account name via Monnify
 // name enquiry and encodes bank + account in the recipient code.
-func (c *Client) CreateTransferRecipient(ctx context.Context, input paystack.TransferRecipientInput) (paystack.TransferRecipientResult, error) {
+func (c *Client) CreateTransferRecipient(ctx context.Context, input TransferRecipientInput) (TransferRecipientResult, error) {
 	resolved, err := c.ResolveBankAccount(ctx, input.AccountNumber, input.BankCode)
 	if err != nil {
-		return paystack.TransferRecipientResult{}, err
+		return TransferRecipientResult{}, err
 	}
 	bankName := ""
 	if banks, bankErr := c.ListBanks(ctx); bankErr == nil {
@@ -418,7 +414,7 @@ func (c *Client) CreateTransferRecipient(ctx context.Context, input paystack.Tra
 			}
 		}
 	}
-	return paystack.TransferRecipientResult{
+	return TransferRecipientResult{
 		RecipientCode: resolved.BankCode + ":" + resolved.AccountNumber,
 		AccountName:   resolved.AccountName,
 		BankName:      bankName,
@@ -428,14 +424,14 @@ func (c *Client) CreateTransferRecipient(ctx context.Context, input paystack.Tra
 // InitiateTransfer starts a Monnify single disbursement. The beneficiary name
 // is re-resolved immediately before sending because Monnify rejects transfers
 // whose destination name does not match the account.
-func (c *Client) InitiateTransfer(ctx context.Context, input paystack.InitiateTransferInput) (paystack.TransferResult, error) {
+func (c *Client) InitiateTransfer(ctx context.Context, input InitiateTransferInput) (TransferResult, error) {
 	bankCode, accountNumber, err := decodeRecipientCode(input.RecipientCode)
 	if err != nil {
-		return paystack.TransferResult{}, err
+		return TransferResult{}, err
 	}
 	resolved, err := c.ResolveBankAccount(ctx, accountNumber, bankCode)
 	if err != nil {
-		return paystack.TransferResult{}, err
+		return TransferResult{}, err
 	}
 	var data struct {
 		Reference string `json:"reference"`
@@ -451,14 +447,14 @@ func (c *Client) InitiateTransfer(ctx context.Context, input paystack.InitiateTr
 		"destinationAccountName":   resolved.AccountName,
 		"currency":                 "NGN",
 	}, &data); err != nil {
-		return paystack.TransferResult{}, err
+		return TransferResult{}, err
 	}
 	status := mapDisbursementStatus(data.Status)
 	failure := ""
 	if status == "failed" {
 		failure = "Monnify disbursement failed with status " + strings.TrimSpace(data.Status)
 	}
-	return paystack.TransferResult{
+	return TransferResult{
 		TransferCode:  fallbackStr(data.SessionID, fallbackStr(data.Reference, input.Reference)),
 		Reference:     fallbackStr(data.Reference, input.Reference),
 		Status:        status,
@@ -468,21 +464,21 @@ func (c *Client) InitiateTransfer(ctx context.Context, input paystack.InitiateTr
 
 // VerifyTransfer fetches the current Monnify disbursement status. Pending
 // results stay pending so the worker reconciles instead of assuming failure.
-func (c *Client) VerifyTransfer(ctx context.Context, reference string) (paystack.TransferResult, error) {
+func (c *Client) VerifyTransfer(ctx context.Context, reference string) (TransferResult, error) {
 	var data struct {
 		Reference string `json:"reference"`
 		Status    string `json:"status"`
 		SessionID string `json:"sessionId"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/api/v2/disbursements/single/"+url.PathEscape(reference), nil, &data); err != nil {
-		return paystack.TransferResult{}, err
+		return TransferResult{}, err
 	}
 	status := mapDisbursementStatus(data.Status)
 	failure := ""
 	if status == "failed" {
 		failure = "Monnify disbursement failed with status " + strings.TrimSpace(data.Status)
 	}
-	return paystack.TransferResult{
+	return TransferResult{
 		TransferCode:  fallbackStr(data.SessionID, fallbackStr(data.Reference, reference)),
 		Reference:     fallbackStr(data.Reference, reference),
 		Status:        status,

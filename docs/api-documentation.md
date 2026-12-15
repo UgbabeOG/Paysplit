@@ -5,7 +5,7 @@ Both the **Go REST API (`backend/internal/httpapi`)** and the transition **TypeS
 All authenticated user endpoints require `Authorization: Bearer <user_token>` (`role === 'user'` local JWT in development/test, or Clerk RS256 token in production) with live `token_version` validation. Local password-auth endpoints are disabled when Clerk is active and in production. Admin endpoints require an isolated `role === 'admin'` Bearer token issued by `/api/v1/admin/bootstrap` or `/api/v1/admin/login`. User JWTs are rejected on admin routes (`401`), and admin JWTs are rejected on user routes (`403`).
 
 ## Health & Config
-- `GET /health` — Process liveness and provider availability summary (`status`, `authMode`, `paystackConfigured`, `ninjaConfigured`, `resendConfigured`)
+- `GET /health` — Process liveness and provider availability summary (`status`, `authMode`, `monnifyConfigured`, `ninjaConfigured`, `resendConfigured`)
 - `GET /ready` — Database connectivity readiness check (`200 ready` or `503 not_ready`)
 - `GET /api/v1/auth/config` — Public runtime auth mode (`clerk` | `local`), Clerk publishable key (when configured), and provider flags
 
@@ -26,8 +26,8 @@ All authenticated user endpoints require `Authorization: Bearer <user_token>` (`
 ## Dashboard & Salary Setup
 - `GET /api/v1/dashboard` — Reconciled balances (`totalIncomingSalaryKobo`, `periodSalaryReceivedKobo`, `collectionAccountBalanceKobo`, `savingsBalanceKobo`, `totalDistributedKobo`, `ledgerBalanced`), `userFlags`, `salaryProfile`, `kyc`, `collectionAccount`, `wallets`, `activeRules`, `recentCycles`, `recentTransactions`, `recentNotifications`, `unreadNotifications`, and `eligibleManualSplit`
 - `GET /api/v1/salary-profile`, `PUT /api/v1/salary-profile` — Informational monthly schedule (`employerName`, `expectedSalaryKobo`, `payDayOfMonth` `1–31` with month-end clamping, `autoSplitEnabled`)
-- `GET /api/v1/collection-accounts`, `POST /api/v1/collection-accounts` — Retrieve or provision Paystack Dedicated Virtual Account (`403 KYC_NOT_VERIFIED` until KYC is `verified`)
-- `POST /api/v1/collection-accounts/requery` — Requery DVA or verify an incoming Paystack `providerReference` (`channel === 'dedicated_nuban'`)
+- `GET /api/v1/collection-accounts`, `POST /api/v1/collection-accounts` — Retrieve or provision Monnify Dedicated Virtual Account (`403 KYC_NOT_VERIFIED` until KYC is `verified`)
+- `POST /api/v1/collection-accounts/requery` — Requery DVA or verify an incoming Monnify `providerReference` (`channel === 'reserved_account'`)
 
 ## Nigeria & International KYC
 - `GET /api/v1/kyc/status` — KYC status, provider reference, `providerCode`, and `livenessStatus`
@@ -35,8 +35,8 @@ All authenticated user endpoints require `Authorization: Bearer <user_token>` (`
 - `POST /api/v1/kyc/callback` — Legacy hosted-flow status refresh; direct Nigerian NIN checks return their result synchronously
 
 ## Beneficiaries, Internal Wallets & Allocation Rules
-- `GET /api/v1/banks` — Active Nigerian bank codes from Paystack
-- `POST /api/v1/beneficiaries/resolve` — Server-side Paystack 10-digit NUBAN resolution
+- `GET /api/v1/banks` — Active Nigerian bank codes from Monnify
+- `POST /api/v1/beneficiaries/resolve` — Server-side Monnify 10-digit NUBAN resolution
 - `GET /api/v1/beneficiaries`, `GET /api/v1/beneficiaries/{id}`, `POST /api/v1/beneficiaries`, `PUT /api/v1/beneficiaries/{id}`, `DELETE /api/v1/beneficiaries/{id}` — Ownership-scoped beneficiary CRUD with categories, server-side NUBAN validation, and `409 DESTINATION_IN_USE` delete guard (`?force=true` to cascade)
 - `GET /api/v1/wallets`, `GET /api/v1/wallets/{id}`, `POST /api/v1/wallets`, `PUT /api/v1/wallets/{id}`, `DELETE /api/v1/wallets/{id}` — Multi-wallet vaults with `category`, optional `targetKobo`, `accentColor` (`green` | `coral` | `purple` | `blue`), `409 WALLET_HAS_BALANCE`, and `409 DESTINATION_IN_USE` guards
 - `GET /api/v1/wallets/{id}/withdraw-preview`, `POST /api/v1/wallets/{id}/withdraw-preview` — Preview wallet-to-collection account return amount and remaining wallet balance
@@ -65,4 +65,4 @@ All authenticated user endpoints require `Authorization: Bearer <user_token>` (`
 ## Notifications, Audit Logs & Webhooks
 - `GET /api/v1/notifications`, `POST /api/v1/notifications/{id}/read`, `PUT /api/v1/notifications/{id}/read`, `POST /api/v1/notifications/read-all`, `PUT /api/v1/notifications/read-all`
 - `GET /api/v1/audit-logs` — User/admin audit events
-- `POST /api/v1/webhooks/payments` — Signed Paystack webhook (`x-paystack-signature` HMAC-SHA512)
+- `POST /api/v1/webhooks/monnify` — Signed Monnify webhook (`monnify-signature` HMAC-SHA512)

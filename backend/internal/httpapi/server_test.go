@@ -12,8 +12,8 @@ import (
 
 	"github.com/UgbabeOG/Paysplit/backend/internal/auth"
 	kystore "github.com/UgbabeOG/Paysplit/backend/internal/kyc"
+	"github.com/UgbabeOG/Paysplit/backend/internal/providers/monnify"
 	"github.com/UgbabeOG/Paysplit/backend/internal/providers/ninja"
-	"github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
 	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 )
 
@@ -63,7 +63,7 @@ func TestAuthConfigDoesNotReportUnsupportedProvidersAsConfigured(t *testing.T) {
 	server.Handler().ServeHTTP(response, request)
 
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"authMode":"clerk"`) ||
-		!strings.Contains(response.Body.String(), `"paystackConfigured":false`) {
+		!strings.Contains(response.Body.String(), `"monnifyConfigured":false`) {
 		t.Fatalf("auth config response = %d %q", response.Code, response.Body.String())
 	}
 }
@@ -211,7 +211,7 @@ func TestWebhooksAndRateLimiterFailClosed(t *testing.T) {
 	payRes := httptest.NewRecorder()
 	server.Handler().ServeHTTP(payRes, payReq)
 	if payRes.Code != http.StatusServiceUnavailable && payRes.Code != http.StatusUnauthorized {
-		t.Fatalf("unconfigured paystack webhook status = %d, want 503 or 401", payRes.Code)
+		t.Fatalf("unconfigured Monnify webhook status = %d, want 503 or 401", payRes.Code)
 	}
 
 	// Rate limiter enforces 429 after limit exhausted
@@ -231,11 +231,11 @@ func TestWebhooksAndRateLimiterFailClosed(t *testing.T) {
 }
 
 func TestTypedNilProviderClientsAreNotConfigured(t *testing.T) {
-	// Regression: a typed-nil *paystack.Client passed as the bankProvider
+	// Regression: a typed-nil *monnify.Client passed as the bankProvider
 	// interface must not report the provider as configured, and the webhook
 	// must fail closed with 503 instead of panicking on the nil client.
-	var nilPaystack *paystack.Client
-	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), nil, "", nil, nilPaystack)
+	var nilMonnify *monnify.Client
+	server := NewWithAuth(nil, "https://app.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)), nil, "", nil, nilMonnify)
 	server.ConfigureRuntime(RuntimeOptions{
 		SessionSecret: strings.Repeat("s", 40),
 		AppEnv:        "test",
@@ -247,7 +247,7 @@ func TestTypedNilProviderClientsAreNotConfigured(t *testing.T) {
 	healthRes := httptest.NewRecorder()
 	server.Handler().ServeHTTP(healthRes, healthReq)
 	if healthRes.Code != http.StatusOK ||
-		!strings.Contains(healthRes.Body.String(), `"paystackConfigured":false`) ||
+		!strings.Contains(healthRes.Body.String(), `"monnifyConfigured":false`) ||
 		!strings.Contains(healthRes.Body.String(), `"ninjaConfigured":false`) {
 		t.Fatalf("health = %d %q, want providers reported unconfigured", healthRes.Code, healthRes.Body.String())
 	}

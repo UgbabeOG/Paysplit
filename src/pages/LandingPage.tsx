@@ -14,7 +14,7 @@ export function LandingPage() {
       {/* 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 bg-surface border-b border-line">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
-          <Link to="/" className="flex items-center gap-2.5 whitespace-nowrap shrink-0" aria-label="PaySplit home">
+          <Link to="/?from=logo" className="flex items-center gap-2.5 whitespace-nowrap shrink-0" aria-label="PaySplit home">
             <span
               className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-solid text-on-brand"
               aria-hidden="true"
@@ -95,12 +95,14 @@ export function LandingPage() {
                     {isAuthenticated ? 'Go to Workspace' : 'Start Salary Setup'}
                     <ArrowRight className="w-4 h-4" aria-hidden="true" />
                   </Link>
-                  <Link
-                    to="/login"
-                    className="inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-lg border border-white/25 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-white/10"
-                  >
-                    Sign In
-                  </Link>
+                  {!isAuthenticated && (
+                    <Link
+                      to="/login"
+                      className="inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-lg border border-white/25 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-white/10"
+                    >
+                      Sign In
+                    </Link>
+                  )}
                 </div>
               </div>
 

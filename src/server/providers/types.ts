@@ -29,6 +29,9 @@ export interface DedicatedAccountInput {
   firstName: string;
   lastName: string;
   phone: string;
+  // Previously persisted Monnify account reference, reused so retries
+  // never create duplicate reservations.
+  customerCode?: string;
 }
 
 export interface DedicatedAccountResult {
@@ -103,4 +106,5 @@ export interface PaymentProvider {
   initiateTransfer(input: InitiateTransferInput): Promise<TransferStatusResult>;
   verifyTransfer(reference: string): Promise<TransferStatusResult>;
   verifyWebhookSignature(rawBody: Buffer | string, signatureHeader: string | undefined): boolean;
+  signatureRequired?: () => boolean;
 }

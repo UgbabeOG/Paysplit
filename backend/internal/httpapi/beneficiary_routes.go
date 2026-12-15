@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	paystackprovider "github.com/UgbabeOG/Paysplit/backend/internal/providers/paystack"
+	monnify "github.com/UgbabeOG/Paysplit/backend/internal/providers/monnify"
 	"github.com/UgbabeOG/Paysplit/backend/internal/security"
 )
 
@@ -28,11 +28,11 @@ type bankOption struct {
 }
 
 func (s *Server) listBanks(w http.ResponseWriter, r *http.Request) {
-	if s.paystack == nil {
+	if s.payment == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Bank directory is not configured"})
 		return
 	}
-	banks, err := s.paystack.ListBanks(r.Context())
+	banks, err := s.payment.ListBanks(r.Context())
 	if err != nil {
 		s.logger.Error("bank_directory_read_failed", "error", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Unable to load bank directory"})
@@ -460,28 +460,28 @@ func (s *Server) deleteBeneficiary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-func (s *Server) resolveBankAccount(r *http.Request, accountNumber, bankCode string) (paystackprovider.ResolvedAccount, string, error) {
-	if s.paystack == nil {
-		return paystackprovider.ResolvedAccount{}, "", paystackprovider.ErrNotConfigured
+func (s *Server) resolveBankAccount(r *http.Request, accountNumber, bankCode string) (monnify.ResolvedAccount, string, error) {
+	if s.payment == nil {
+		return monnify.ResolvedAccount{}, "", monnify.ErrNotConfigured
 	}
-	account, err := s.paystack.ResolveBankAccount(r.Context(), accountNumber, bankCode)
+	account, err := s.payment.ResolveBankAccount(r.Context(), accountNumber, bankCode)
 	if err != nil {
-		return paystackprovider.ResolvedAccount{}, "", err
+		return monnify.ResolvedAccount{}, "", err
 	}
-	banks, err := s.paystack.ListBanks(r.Context())
+	banks, err := s.payment.ListBanks(r.Context())
 	if err != nil {
-		return paystackprovider.ResolvedAccount{}, "", err
+		return monnify.ResolvedAccount{}, "", err
 	}
 	for _, bank := range banks {
 		if bank.Code == bankCode {
 			return account, bank.Name, nil
 		}
 	}
-	return paystackprovider.ResolvedAccount{}, "", errors.New("bank code is not available in provider directory")
+	return monnify.ResolvedAccount{}, "", errors.New("bank code is not available in provider directory")
 }
 
 func (s *Server) writeBankResolutionError(w http.ResponseWriter, err error) {
-	if errors.Is(err, paystackprovider.ErrNotConfigured) {
+	if errors.Is(err, monnify.ErrNotConfigured) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Bank account verification is not configured"})
 		return
 	}
