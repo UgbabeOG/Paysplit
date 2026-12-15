@@ -82,10 +82,8 @@ func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {
 	passcodeConfigured := s.adminPasscode != ""
 	bootstrapped := passcodeConfigured || count > 0
 	writeJSON(w, http.StatusOK, map[string]any{
-		"passcodeEnvConfigured": passcodeConfigured,
-		"bootstrapped":          bootstrapped,
-		"configured":            bootstrapped,
-		"devBootstrapEnabled":   s.devAdminBootstrap || s.appEnv == "development",
+		"bootstrapped": bootstrapped,
+		"configured":   bootstrapped,
 	})
 }
 
@@ -951,6 +949,10 @@ func (s *Server) adminTriggerTestPayIn(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validUUID(id) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid user ID"})
+		return
+	}
+	if s.appEnv == "production" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin test pay-in is disabled in production", "code": "TEST_PAYIN_DISABLED"})
 		return
 	}
 	if s.splits == nil {
