@@ -179,6 +179,8 @@ export function ProfileSettingsPage() {
   const [otpCode, setOtpCode] = useState('');
   const [profileMsg, setProfileMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedNuban, setCopiedNuban] = useState(false);
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [dobError, setDobError] = useState<string | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -200,6 +202,7 @@ export function ProfileSettingsPage() {
         emailVerified: boolean;
         kycStatus: string;
         createdAt: string;
+        dateOfBirth: string;
       }>('/api/v1/me', { token });
     },
   });
@@ -246,20 +249,57 @@ export function ProfileSettingsPage() {
       setLastName(meQuery.data.lastName);
       setPhone(meQuery.data.phone);
       setCountry(meQuery.data.country);
+      setDateOfBirth(meQuery.data.dateOfBirth ?? '');
     }
   }, [meQuery.data]);
+
+  const DATE_OF_BIRTH_AGE_MIN = 13;
+  const DATE_OF_BIRTH_AGE_MAX = 120;
+
+  function validateDateOfBirth(value: string): string | null {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return 'Date of birth must use YYYY-MM-DD';
+    }
+    const [y, m, d] = value.split('-').map(Number);
+    const date = new Date(y, m - 1, d);
+    if (
+      !Number.isFinite(date.getTime()) ||
+      date.getFullYear() !== y ||
+      date.getMonth() + 1 !== m ||
+      date.getDate() !== d
+    ) {
+      return 'Invalid date of birth';
+    }
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (date > today) {
+      return 'Date of birth cannot be in the future';
+    }
+    let age = today.getFullYear() - date.getFullYear();
+    const monthDiff = today.getMonth() - date.getMonth();
+    if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < date.getDate())) {
+      age--;
+    }
+    if (age < DATE_OF_BIRTH_AGE_MIN) {
+      return `You must be at least ${DATE_OF_BIRTH_AGE_MIN} years old`;
+    }
+    if (age > DATE_OF_BIRTH_AGE_MAX) {
+      return 'Date of birth implies an impossible age';
+    }
+    return null;
+  }
 
   const saveProfileMutation = useMutation({
     mutationFn: async () => {
       const token = await getAccessToken();
-      return apiFetch<{ firstName: string; lastName: string; phone: string; country: string }>('/api/v1/me', {
+      return apiFetch<{ firstName: string; lastName: string; phone: string; country: string; dateOfBirth: string }>('/api/v1/me', {
         method: 'PUT',
         token,
-        body: { firstName: firstName.trim(), lastName: lastName.trim(), phone: phone.trim(), country },
+        body: { firstName: firstName.trim(), lastName: lastName.trim(), phone: phone.trim(), country, dateOfBirth: dateOfBirth.trim() },
       });
     },
     onSuccess: (u) => {
-      updateSessionUser({ firstName: u.firstName, lastName: u.lastName, phone: u.phone, country: u.country });
+      updateSessionUser({ firstName: u.firstName, lastName: u.lastName, phone: u.phone, country: u.country, dateOfBirth: u.dateOfBirth });
       void queryClient.invalidateQueries({ queryKey: ['me'] });
       setProfileMsg({ type: 'success', text: 'Personal details updated.' });
     },
@@ -450,6 +490,12 @@ export function ProfileSettingsPage() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
+                  const error = dateOfBirth ? validateDateOfBirth(dateOfBirth) : null;
+                  if (error) {
+                    setDobError(error);
+                    return;
+                  }
+                  setDobError(null);
                   saveProfileMutation.mutate();
                 }}
                 className="space-y-4"
@@ -479,6 +525,27 @@ export function ProfileSettingsPage() {
                     <label className={labelXsCls}>Phone Number</label>
                     <input value={phone} onChange={(e) => setPhone(e.target.value)} className={fieldCls} />
                   </div>
+                </div>
+
+                <div>
+                  <label className={labelXsCls}>Date of Birth</label>
+                  <input
+                    id="date-of-birth"
+                    type="date"
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className={fieldCls}
+                    aria-describedby={dobError ? 'date-of-birth-error' : undefined}
+                    aria-invalid={dobError ? 'true' : undefined}
+                  />
+                  {dobError && (
+                    <p id="date-of-birth-error" className="mt-1 text-xs text-danger-text" role="alert">
+                      {dobError}
+                    </p>
+                  )}
+                  <p className="mt-1 text-[11px] text-ink-3">
+                    Stored as YYYY-MM-DD. You must be at least 13 years old.
+                  </p>
                 </div>
 
                 {!me?.emailVerified && (
